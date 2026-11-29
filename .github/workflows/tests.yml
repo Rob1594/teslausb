@@ -1,0 +1,29 @@
+name: Tests
+
+on: [push, pull_request]
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Install test tools
+        run: pip install pytest vermin
+      - name: Unit tests
+        run: python -m pytest -v tests/
+      - name: Check Python scripts run on the Pi's Python (3.5+)
+        run: vermin -t=3.5- --no-tips --violations run/wifi-manager run/teslausb-stats
+
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Syntax-check changed shell scripts
+        run: |
+          for f in run/make_snapshot.sh run/cifs_archive/*.sh run/nfs_archive/*.sh \
+                   teslausb-www/html/cgi-bin/*.sh tools/dev-deploy.sh; do
+            bash -n "$f" || exit 1
+          done

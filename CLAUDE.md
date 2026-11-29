@@ -1,0 +1,74 @@
+# TeslaUSB (Rob1594 fork): notes for working on this repo
+
+Fork of marcone/teslausb. Work happens on the `encrypted-clips-and-wifi-settings`
+branch; Pis install from it via `REPO=Rob1594` / `BRANCH=...` in their setup config.
+
+## What runs where
+
+TeslaUSB turns a Raspberry Pi into the car's USB drive. The car writes dashcam
+files into a disk image (`/backingfiles/cam_disk.bin`) exposed over USB gadget mode;
+the Pi snapshots that image and archives clips to a server when it's on Wi-Fi.
+
+| Repo path | Installed to | Role |
+|---|---|---|
+| `setup/pi/setup-teslausb` | `/root/bin/` | Installer / `upgrade` command. Reads `/root/teslausb_setup_variables.conf` |
+| `setup/pi/configure.sh` | (setup only) | `install_archive_scripts` copies `run/*` scripts into `/root/bin` |
+| `run/archiveloop` | `/root/bin/` | Main loop (systemd `teslausb`): wait for home → snapshot → archive → wait to leave. Log: `/mutable/archiveloop.log` |
+| `run/make_snapshot.sh` | `/root/bin/` | Snapshots the cam image, links clips into `/mutable/TeslaCam/{RecentClips,SavedClips,SentryClips,EncryptedClips/...}`. `relink-encrypted` mode is a one-time catch-up |
+| `run/<module>_archive/archive-clips.sh` | `/root/bin/` | Copies the file list with rsync. CIFS/NFS use `--partial --append-verify` so interrupted copies resume |
+| `run/wifi-manager` | `/root/bin/` | Python. Wi-Fi networks for the web UI (wpa_supplicant and NetworkManager) |
+| `run/teslausb-stats` | `/root/bin/` | Python. JSON for the Dashboard: archive progress/ETA, system, storage, Wi-Fi, clip sizes |
+| `teslausb-www/html/` | `/var/www/html/` | Web UI. `index.html` is one big page; tabs are radio buttons `#tab1..#tab9` (tab9 = Dashboard, default) |
+| `teslausb-www/html/cgi-bin/*.sh` | `/var/www/html/cgi-bin/` | CGI via nginx + fcgiwrap, run as `www-data`, which has passwordless sudo |
+
+Runtime state files: `/tmp/archive_status.json` (current state, written by
+`set_archive_state` in archiveloop), `/mutable/archive_last.json` (last run),
+`/tmp/rsynclog` (rsync `--info=progress2`, parsed for progress).
+
+## Constraints that bite
+
+- **Root filesystem is read-only.** Use `/root/bin/remountfs_rw` before writing to
+  `/`, `/root`, `/etc`, `/var/www`. `/mutable` and `/backingfiles` are always writable.
+- **Python must run on 3.5+** (the Buster image). No f-strings, walrus, `text=`
+  in subprocess, etc. CI checks this with `vermin`.
+- **Bash scripts run with `-eu`.** Guard anything that can fail (`|| true`).
+  `./check.sh` (shellcheck) must stay clean. Upstream CI runs it.
+- **`log` comes from archiveloop.** Scripts run by hand need a fallback (see the top
+  of `make_snapshot.sh`).
+- **Web UI security:** the web login is optional (`WEB_USERNAME`/`WEB_PASSWORD`),
+  and nginx passes `REMOTE_USER` to CGI. Anything that changes settings must require
+  it and only accept JSON + `X-Requested-With: teslausb` (see `wifi-manager cgi`).
+  Never return passwords. Build DOM text with `textContent`, or `esc()` for HTML strings.
+- **This repo is public.** Never put real SSIDs, passwords, IPs or VINs in code,
+  tests or commit messages. Tests use made-up values.
+
+## Testing
+
+```
+python3 -m pytest tests/          # wifi-manager + teslausb-stats unit tests
+./check.sh                        # shellcheck (needs shellcheck installed)
+vermin -t=3.5- --no-tips run/wifi-manager run/teslausb-stats
+```
+GitHub Actions runs all three on every push (`.github/workflows/`).
+For UI changes, serve `teslausb-www/html` locally with a stub for the CGI endpoints
+and check it in a headless browser at desktop (1280px) and phone (390px) widths.
+
+## Deploying to a Pi
+
+- Quick (scripts + web UI only, seconds): `tools/dev-deploy.sh -i KEY [--restart] pi@HOST`.
+  Use `--dry-run` first to see what it'll install. `--restart` restarts archiveloop,
+  interrupting an archive (it resumes).
+- Full (packages, config, nginx): on the Pi, `sudo /root/bin/setup-teslausb upgrade`.
+  Takes 10-15 minutes and reboots.
+
+Verify after deploying: Dashboard loads, `sudo /root/bin/teslausb-stats | head`,
+and the Archiveloop log shows no errors.
+
+## Car / Tesla specifics
+
+- Firmware 2026.20+ can encrypt dashcam clips. They land in
+  `TeslaCam/EncryptedClips/{RecentClips,SavedClips,SentryClips}` (same layout as
+  unencrypted, plus a `-README_en.txt`). They're archived as-is. Decryption needs
+  the owner's Tesla account (dashcam.tesla.com, or TeslaCamPlayer on the NAS).
+- Each saved/sentry event folder has per-camera `.mp4`s plus `event.json`
+  (timestamp, city, GPS) and `thumb.png`.

@@ -25,7 +25,8 @@ function log () {
 # Machine-readable state for the web dashboard (read by /root/bin/teslausb-stats).
 # Usage: set_archive_state STATE [name=number ...]
 function set_archive_state () {
-  local json="{\"state\": \"$1\", \"since\": $(date +%s)"
+  local json
+  json="{\"state\": \"$1\", \"since\": $(date +%s)"
   shift
   local kv
   for kv in "$@"
