@@ -27,18 +27,21 @@ function connectionmonitor {
 
 connectionmonitor $$ &
 
-# rsync's temp files may be left behind if the connection is lost,
-# but rsync doesn't clean these up on subsequent runs. Putting
-# them in a temp dir allows them to be easily cleaned up.
+# Files are copied in place and resumed if interrupted: --partial keeps a
+# partially copied file on the archive (e.g. when the car drives off or the Pi
+# loses power), and --append-verify continues it from where it stopped on the
+# next run, then checksums the whole file. If the check fails, rsync recopies
+# that file from scratch. Dashcam files never change once written, so appending
+# is safe.
+# Older versions copied via a temp dir; remove any leftovers from those.
 rsynctmp=".teslausbtmp"
 rm -rf "$ARCHIVE_MOUNT/${rsynctmp:?}" || true
-mkdir -p "$ARCHIVE_MOUNT/$rsynctmp"
 
 rm -f /tmp/archive-rsync-cmd.log /tmp/archive-error.log
 
 while [ -n "${1+x}" ]
 do
-  if ! (rsync -avhRL --remove-source-files --temp-dir="$rsynctmp" --no-perms --omit-dir-times --stats \
+  if ! (rsync -avhRL --remove-source-files --partial --append-verify --info=progress2 --no-perms --omit-dir-times --stats \
         --log-file=/tmp/archive-rsync-cmd.log --ignore-missing-args \
         --files-from="$2" "$1/" "$ARCHIVE_MOUNT" &> /tmp/rsynclog || [[ "$?" = "24" ]] )
   then
@@ -48,7 +51,5 @@ do
 
   shift 2
 done
-
-rm -rf "$ARCHIVE_MOUNT/${rsynctmp:?}" || true
 
 kill %1 || true

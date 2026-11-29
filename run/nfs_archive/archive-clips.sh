@@ -23,16 +23,22 @@ function connectionmonitor {
 
 connectionmonitor $$ &
 
+# Files are copied in place and resumed if interrupted: --partial keeps a
+# partially copied file on the archive (e.g. when the car drives off or the Pi
+# loses power), and --append-verify continues it from where it stopped on the
+# next run, then checksums the whole file. If the check fails, rsync recopies
+# that file from scratch. Dashcam files never change once written, so appending
+# is safe.
+# Older versions copied via a temp dir; remove any leftovers from those.
 rsynctmp=".teslausbtmp"
 rm -rf "$ARCHIVE_MOUNT/${rsynctmp:?}" || true
-mkdir -p "$ARCHIVE_MOUNT/$rsynctmp"
 
 rm -f /tmp/archive-rsync-cmd.log /tmp/archive-error.log
 
 while [ -n "${1+x}" ]
 do
   # Using --no-o --no-g to prevent permission errors on NFS root squashed shares
-  if ! (rsync -avhRL --no-o --no-g --remove-source-files --temp-dir="$rsynctmp" --no-perms --omit-dir-times --stats \
+  if ! (rsync -avhRL --no-o --no-g --remove-source-files --partial --append-verify --info=progress2 --no-perms --omit-dir-times --stats \
         --log-file=/tmp/archive-rsync-cmd.log --ignore-missing-args \
         --files-from="$2" "$1/" "$ARCHIVE_MOUNT" &> /tmp/rsynclog || [[ "$?" = "24" ]] )
   then
