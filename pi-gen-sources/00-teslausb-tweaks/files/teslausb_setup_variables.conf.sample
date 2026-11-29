@@ -83,6 +83,14 @@ export SHARE_PASSWORD='password'
 #export ARCHIVE_SENTRYCLIPS=false
 #export ARCHIVE_TRACKMODECLIPS=false
 
+# When "Encrypt Dashcam Recordings" is enabled in the car (firmware 2026.20+),
+# clips are written to TeslaCam/EncryptedClips instead. These are archived by
+# default, following the SavedClips/SentryClips/RecentClips settings above, and
+# end up in an EncryptedClips folder on the archive. They stay encrypted and
+# must be decrypted with your Tesla account (e.g. via dashcam.tesla.com).
+# Uncomment this to skip archiving encrypted clips altogether.
+#export ARCHIVE_ENCRYPTEDCLIPS=false
+
 # Notes on sd card and image sizes:
 #   * A 128 GB or larger sd card (or USB drive, when using Pi4) is recommended.
 #     The minimum supported size is 64 GB.

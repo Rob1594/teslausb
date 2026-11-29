@@ -26,7 +26,7 @@ function linksnapshotfiletorecents {
   local file=$1
   local curmnt=$2
   local finalmnt=$3
-  local recents=/mutable/TeslaCam/RecentClips
+  local recents=${4:-/mutable/TeslaCam/RecentClips}
 
   filename=${file##/*/}
   if [[ ! "$filename" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}.* ]]
@@ -91,6 +91,32 @@ function make_links_for_snapshot {
       mkdir -p "$sentry/$eventtime"
     fi
     ln -sf "${f/$curmnt/$finalmnt}" "$sentry/$eventtime"
+  done
+  # Encrypted clips. With "Encrypt Dashcam Recordings" enabled (firmware
+  # 2026.20+), the car writes a parallel tree under TeslaCam/EncryptedClips
+  # with the same RecentClips/SavedClips/SentryClips layout. Mirror it under
+  # /mutable/TeslaCam/EncryptedClips so encrypted footage is retained and
+  # archived the same way as unencrypted footage. The files stay encrypted;
+  # decryption happens later, off the Pi.
+  local encbase=/mutable/TeslaCam/EncryptedClips
+  for f in "$curmnt/TeslaCam/EncryptedClips/RecentClips/"*
+  do
+    linksnapshotfiletorecents "$f" "$curmnt" "$finalmnt" "$encbase/RecentClips"
+  done
+  local kind
+  for kind in SavedClips SentryClips
+  do
+    for f in "$curmnt/TeslaCam/EncryptedClips/$kind/"*/*
+    do
+      linksnapshotfiletorecents "$f" "$curmnt" "$finalmnt" "$encbase/RecentClips"
+      local eventfolder=${f%/*}
+      local eventtime=${eventfolder##/*/}
+      if [ ! -d "$encbase/$kind/$eventtime" ]
+      then
+        mkdir -p "$encbase/$kind/$eventtime"
+      fi
+      ln -sf "${f/$curmnt/$finalmnt}" "$encbase/$kind/$eventtime"
+    done
   done
   # and finally the TrackMode files
   for f in "$curmnt/TeslaTrackMode/"*

@@ -397,7 +397,11 @@ function clean_cam_mount {
 
   # delete directories that are now empty
   find "$CAM_MOUNT/TeslaCam/RecentClips" "$CAM_MOUNT/TeslaCam/SavedClips" \
-    "$CAM_MOUNT/TeslaCam/SentryClips" "$CAM_MOUNT/TeslaTrackMode" -mindepth 1 -type d -empty -delete || true
+    "$CAM_MOUNT/TeslaCam/SentryClips" "$CAM_MOUNT/TeslaTrackMode" \
+    "$CAM_MOUNT/TeslaCam/EncryptedClips/RecentClips" \
+    "$CAM_MOUNT/TeslaCam/EncryptedClips/SavedClips" \
+    "$CAM_MOUNT/TeslaCam/EncryptedClips/SentryClips" \
+    -mindepth 1 -type d -empty -delete 2> /dev/null || true
 
   # Trim the camera archive to reduce the number of blocks in the snapshot.
   trim_free_space "$CAM_MOUNT"
@@ -467,7 +471,26 @@ function archive_teslacam_clips () {
   then
     recentclipsopt=("-o" "-path" "./RecentClips/*")
   fi
-  (cd "$overlaylower"; find . \( \( "${savedclipsopt[@]}" "${sentryclipsopt[@]}" "${trackmodeclipsopt[@]}" "${recentclipsopt[@]}" \) -type l \) \
+  # Encrypted clips (TeslaCam/EncryptedClips/...) follow the same per-type
+  # settings as their unencrypted counterparts, and can be turned off as a
+  # group with ARCHIVE_ENCRYPTEDCLIPS=false.
+  local -a encryptedclipsopt
+  if [ "${ARCHIVE_ENCRYPTEDCLIPS:-true}" = "true" ]
+  then
+    if [ "${ARCHIVE_SAVEDCLIPS:-true}" = "true" ]
+    then
+      encryptedclipsopt+=("-o" "-path" "./EncryptedClips/SavedClips/*")
+    fi
+    if [ "${ARCHIVE_SENTRYCLIPS:-true}" = "true" ]
+    then
+      encryptedclipsopt+=("-o" "-path" "./EncryptedClips/SentryClips/*")
+    fi
+    if [ "${ARCHIVE_RECENTCLIPS:-false}" = "true" ]
+    then
+      encryptedclipsopt+=("-o" "-path" "./EncryptedClips/RecentClips/*")
+    fi
+  fi
+  (cd "$overlaylower"; find . \( \( "${savedclipsopt[@]}" "${sentryclipsopt[@]}" "${trackmodeclipsopt[@]}" "${recentclipsopt[@]}" "${encryptedclipsopt[@]}" \) -type l \) \
         -a -fprintf "$sentrylist" '%P\n')
 
   # Copy lists of previously-archived files from /mutable
