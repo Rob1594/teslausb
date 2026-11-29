@@ -22,6 +22,13 @@ then
   fi
 fi
 
+if ! declare -F log > /dev/null
+then
+  function log {
+    echo "$(date): $*"
+  }
+fi
+
 function linksnapshotfiletorecents {
   local file=$1
   local curmnt=$2
@@ -40,6 +47,38 @@ function linksnapshotfiletorecents {
     mkdir -p "$recents/$filedate"
   fi
   ln -sf "${file/"$curmnt"/$finalmnt}" "$recents/$filedate"
+}
+
+function make_encrypted_links_for_snapshot {
+  local curmnt="$1"
+  local finalmnt="$2"
+  # Encrypted clips. With "Encrypt Dashcam Recordings" enabled (firmware
+  # 2026.20+), the car writes a parallel tree under TeslaCam/EncryptedClips
+  # with the same RecentClips/SavedClips/SentryClips layout. Mirror it under
+  # /mutable/TeslaCam/EncryptedClips so encrypted footage is retained and
+  # archived the same way as unencrypted footage. The files stay encrypted;
+  # decryption happens later, off the Pi.
+  local f
+  local encbase=/mutable/TeslaCam/EncryptedClips
+  for f in "$curmnt/TeslaCam/EncryptedClips/RecentClips/"*
+  do
+    linksnapshotfiletorecents "$f" "$curmnt" "$finalmnt" "$encbase/RecentClips"
+  done
+  local kind
+  for kind in SavedClips SentryClips
+  do
+    for f in "$curmnt/TeslaCam/EncryptedClips/$kind/"*/*
+    do
+      linksnapshotfiletorecents "$f" "$curmnt" "$finalmnt" "$encbase/RecentClips"
+      local eventfolder=${f%/*}
+      local eventtime=${eventfolder##/*/}
+      if [ ! -d "$encbase/$kind/$eventtime" ]
+      then
+        mkdir -p "$encbase/$kind/$eventtime"
+      fi
+      ln -sf "${f/$curmnt/$finalmnt}" "$encbase/$kind/$eventtime"
+    done
+  done
 }
 
 function make_links_for_snapshot {
@@ -92,32 +131,7 @@ function make_links_for_snapshot {
     fi
     ln -sf "${f/$curmnt/$finalmnt}" "$sentry/$eventtime"
   done
-  # Encrypted clips. With "Encrypt Dashcam Recordings" enabled (firmware
-  # 2026.20+), the car writes a parallel tree under TeslaCam/EncryptedClips
-  # with the same RecentClips/SavedClips/SentryClips layout. Mirror it under
-  # /mutable/TeslaCam/EncryptedClips so encrypted footage is retained and
-  # archived the same way as unencrypted footage. The files stay encrypted;
-  # decryption happens later, off the Pi.
-  local encbase=/mutable/TeslaCam/EncryptedClips
-  for f in "$curmnt/TeslaCam/EncryptedClips/RecentClips/"*
-  do
-    linksnapshotfiletorecents "$f" "$curmnt" "$finalmnt" "$encbase/RecentClips"
-  done
-  local kind
-  for kind in SavedClips SentryClips
-  do
-    for f in "$curmnt/TeslaCam/EncryptedClips/$kind/"*/*
-    do
-      linksnapshotfiletorecents "$f" "$curmnt" "$finalmnt" "$encbase/RecentClips"
-      local eventfolder=${f%/*}
-      local eventtime=${eventfolder##/*/}
-      if [ ! -d "$encbase/$kind/$eventtime" ]
-      then
-        mkdir -p "$encbase/$kind/$eventtime"
-      fi
-      ln -sf "${f/$curmnt/$finalmnt}" "$encbase/$kind/$eventtime"
-    done
-  done
+  make_encrypted_links_for_snapshot "$curmnt" "$finalmnt"
   # and finally the TrackMode files
   for f in "$curmnt/TeslaTrackMode/"*
   do
@@ -229,6 +243,27 @@ function snapshot {
     rm -rf "$newsnapdir"
   fi
 }
+
+# One-time catch-up after upgrading: link encrypted clips that are already in
+# existing snapshots (taken before EncryptedClips support existed), so the next
+# archive run picks them up. Unencrypted clips are left alone, so nothing that
+# was already archived gets archived again.
+if [ "${1:-}" = "relink-encrypted" ]
+then
+  restore_nullglob=$(shopt -p nullglob || true)
+  shopt -s nullglob
+  for snapdir in /backingfiles/snapshots/snap-*/
+  do
+    snapdir=${snapdir%/}
+    if [ -e "$snapdir/snap.bin.toc" ] && [ -e "$snapdir/mnt" ]
+    then
+      log "linking encrypted clips in $snapdir"
+      make_encrypted_links_for_snapshot "$snapdir/mnt" "$snapdir/mnt"
+    fi
+  done
+  $restore_nullglob
+  exit 0
+fi
 
 if ! snapshot "${1:-fsck}"
 then
