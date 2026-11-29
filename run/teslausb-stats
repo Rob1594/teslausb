@@ -109,16 +109,25 @@ def rsync_progress(log_path=RSYNC_LOG):
             tail = f.read().decode("utf-8", "replace")
     except OSError:
         return None
+    latest = None
+    # rsync only prints the file count (xfr#) when a file finishes, so take
+    # the progress from the newest line and the count from the newest line
+    # that has one.
     for line in reversed(re.split(r"[\r\n]", tail)):
         match = PROGRESS_RE.match(line)
-        if match:
-            return {
+        if not match:
+            continue
+        if latest is None:
+            latest = {
                 "bytes_this_run": parse_size(match.group("bytes")),
                 "percent": int(match.group("pct")),
                 "rate_now": parse_size(match.group("rate").replace("B/s", "")),
-                "files_done": int(match.group("xfr")) if match.group("xfr") else None,
+                "files_done": None,
             }
-    return None
+        if match.group("xfr"):
+            latest["files_done"] = int(match.group("xfr"))
+            break
+    return latest
 
 
 def archive_info(now=None):

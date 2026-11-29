@@ -55,6 +55,13 @@ def test_rsync_progress_midway(ts):
     assert p["percent"] == 36 and p["files_done"] is None
 
 
+def test_rsync_progress_keeps_last_file_count(ts):
+    log = RSYNC_LOG + "next.mp4\n         70.00M  52%   9.00MB/s    0:00:04  \r"
+    (ts._tmp / "rsynclog").write_text(log)
+    p = ts.rsync_progress(str(ts._tmp / "rsynclog"))
+    assert p["percent"] == 52 and p["files_done"] == 1
+
+
 def test_archive_info_eta(ts):
     now = time.time()
     status = {"state": "archiving", "since": int(now - 100), "files_total": 276,

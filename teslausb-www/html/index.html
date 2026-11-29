@@ -215,7 +215,8 @@ iframe {
 #tab5:checked ~ .tab.content5,
 #tab6:checked ~ .tab.content6,
 #tab7:checked ~ .tab.content7,
-#tab8:checked ~ .tab.content8 {
+#tab8:checked ~ .tab.content8,
+#tab9:checked ~ .tab.content9 {
   visibility: visible;
 }
 
@@ -233,7 +234,8 @@ iframe {
   #tab5:checked ~ .tabheaderholder .tablabel5,
   #tab6:checked ~ .tabheaderholder .tablabel6,
   #tab7:checked ~ .tabheaderholder .tablabel7,
-  #tab8:checked ~ .tabheaderholder .tablabel8 {
+  #tab8:checked ~ .tabheaderholder .tablabel8,
+  #tab9:checked ~ .tabheaderholder .tablabel9 {
     border-bottom: 3px solid red;
     color: #000;
     z-index:11;
@@ -822,21 +824,250 @@ video {
   white-space: pre-line;
 }
 
+/* ==================================================================
+   Modern theme. Layered on top of the original styles so every
+   existing tab keeps working; only appearance changes here.
+   ================================================================== */
+:root {
+  --bg: #f4f5f7;
+  --surface: #ffffff;
+  --text: #16181d;
+  --muted: #6b7280;
+  --border: #e5e7eb;
+  --accent: #e31937;
+  --accent-soft: #fdeaed;
+  --ok: #16a34a;
+  --warn: #d97706;
+  --bad: #dc2626;
+  --header-h: 52px;
+  --radius: 12px;
+}
+
+html, body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabholder, .tab { background: var(--bg); }
+
+.tabheaderholder {
+  height: var(--header-h);
+  padding: 0 12px;
+  box-sizing: border-box;
+  align-items: center;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: saturate(180%) blur(10px);
+  -webkit-backdrop-filter: saturate(180%) blur(10px);
+  border-bottom: 1px solid var(--border);
+  z-index: 12;
+}
+
+.tab { top: var(--header-h); }
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 17px;
+  letter-spacing: -0.01em;
+  margin-right: 14px;
+  color: var(--text);
+}
+.brand-dot {
+  width: 10px; height: 10px; border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.tablabel {
+  top: 0;
+  margin: 0 1px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+@media screen and (min-width: 825px) {
+  .tablabel:hover {
+    border-bottom: none;
+    background: #f0f1f3;
+    color: var(--text);
+  }
+  #tab1:checked ~ .tabheaderholder .tablabel1,
+  #tab2:checked ~ .tabheaderholder .tablabel2,
+  #tab3:checked ~ .tabheaderholder .tablabel3,
+  #tab4:checked ~ .tabheaderholder .tablabel4,
+  #tab5:checked ~ .tabheaderholder .tablabel5,
+  #tab6:checked ~ .tabheaderholder .tablabel6,
+  #tab7:checked ~ .tabheaderholder .tablabel7,
+  #tab8:checked ~ .tabheaderholder .tablabel8,
+  #tab9:checked ~ .tabheaderholder .tablabel9 {
+    border-bottom: none;
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+}
+
+.githublink { color: var(--muted); text-decoration: none; font-size: 12px; }
+.githublink:hover { color: var(--text); }
+.settingsbuttondiv { top: 0; }
+.settingsbutton { fill: var(--muted); }
+
+@media screen and (max-width: 824px) {
+  .brand { display: none; }
+  .hamburger { width: 44px; height: var(--header-h); background-position: center; background-repeat: no-repeat; z-index: 25; }
+  .currenttabname { height: var(--header-h); line-height: var(--header-h); font-size: 18px; font-weight: 600; z-index: 13;
+                    background: rgba(255,255,255,0.95); border-bottom: 1px solid var(--border); }
+  .tabheaderholder { top: var(--header-h); height: calc(100% - var(--header-h)); padding: 8px 34px 8px 8px;
+                     align-items: stretch; background: var(--surface); backdrop-filter: none; }
+  .tablabel { font-size: 17px; padding: 12px 16px; margin: 1px 0; }
+  .tablabel:hover { background: #f0f1f3; color: var(--text); }
+  .settingsbuttondiv { top: 14px; z-index: 14; }
+}
+
+/* buttons everywhere (old .group1/.group2 buttons included) */
+button {
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 14px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, box-shadow 0.15s;
+}
+button:hover:not(:disabled) { background: #f7f7f8; border-color: #d1d5db; }
+button:disabled { opacity: 0.5; cursor: default; }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn-primary:hover:not(:disabled) { background: #c8142f; border-color: #c8142f; }
+.flatbutton, .flatbutton:hover:not(:disabled) { background-color: transparent; border: none; }
+
+input[type=text], input[type=password], input[type=number], select {
+  font: inherit; font-size: 14px; color: var(--text);
+  border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; background: var(--surface);
+}
+input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+
+/* logs: terminal look */
+.mypre {
+  background: #0f1115;
+  color: #d4d7dd;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+  padding: 12px 14px;
+  margin: 0;
+  box-sizing: border-box;
+  height: calc(100% - 52px);
+}
+
+/* Tools and Wi-Fi tabs as cards */
+.tab.content4 > div, .wifitab {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 18px 20px !important;
+  margin: 16px !important;
+  max-width: 760px;
+  box-sizing: border-box;
+}
+.wifitab { height: auto; }
+.tab.content4, .tab.content8 { overflow-y: auto; }
+.pistatus { line-height: 1.7; margin-bottom: 12px; }
+.wifitab th { color: var(--muted); font-weight: 500; font-size: 13px; }
+
+/* ---------------- Dashboard ---------------- */
+.dash {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 16px;
+  padding: 16px;
+  max-width: 1200px;
+  margin: 0 auto;
+  height: calc(100% - 32px);
+  overflow-y: auto;
+  align-content: start;
+  box-sizing: border-box;
+}
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px 18px;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+  min-width: 0;
+}
+.card-wide { grid-column: 1 / -1; }
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+.card h2 { font-size: 15px; font-weight: 600; margin: 0; }
+.stats.last { border-top: 1px solid #f1f2f4; padding-top: 12px; }
+.card-actions { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
+.muted { color: var(--muted); }
+.small { font-size: 12.5px; }
+.badge {
+  font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 999px;
+  background: #f0f1f3; color: var(--muted); white-space: nowrap;
+}
+.badge.ok { background: #dcfce7; color: #166534; }
+.badge.busy { background: #dbeafe; color: #1e40af; }
+.badge.warn { background: #fef3c7; color: #92400e; }
+.badge.bad { background: #fee2e2; color: #991b1b; }
+
+.bar { height: 8px; background: #eceef1; border-radius: 999px; overflow: hidden; }
+.bar > span { display: block; height: 100%; background: var(--accent); border-radius: 999px; transition: width 0.6s ease; }
+.bar.big { height: 14px; }
+.bar.ok > span { background: var(--ok); }
+.bar.warn > span { background: var(--warn); }
+.bar.bad > span { background: var(--bad); }
+
+.progress-top { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; }
+.progress-pct { font-size: 28px; font-weight: 700; letter-spacing: -0.02em; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px 18px; margin-top: 14px; }
+.stat .label { font-size: 12px; color: var(--muted); }
+.stat .value { font-size: 15px; font-weight: 600; margin-top: 2px; }
+
+.metric { margin: 10px 0; }
+.metric-row { display: flex; justify-content: space-between; font-size: 13.5px; margin-bottom: 5px; }
+.metric-row .v { font-weight: 600; }
+.kv { display: flex; justify-content: space-between; font-size: 13.5px; padding: 6px 0; border-top: 1px solid #f1f2f4; }
+.kv:first-child { border-top: none; }
+.kv .k { color: var(--muted); }
+.kv .v { font-weight: 500; text-align: right; }
+.v.good { color: var(--ok); } .v.warn { color: var(--warn); } .v.bad { color: var(--bad); }
+
+.cliptable { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.cliptable th { text-align: left; color: var(--muted); font-weight: 500; font-size: 12.5px; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.cliptable td { padding: 8px; border-bottom: 1px solid #f1f2f4; }
+.cliptable td.n, .cliptable th.n { text-align: right; font-variant-numeric: tabular-nums; }
+.cliptable tr.total td { font-weight: 600; border-bottom: none; }
+.lock { font-size: 11px; color: var(--muted); margin-left: 6px; }
+
 </style>
 </head>
 <body>
 <div class="tabholder">
   <div class="hamburger" onclick="toggleHamburgerMenu();"></div>
   <div class="currenttabname" onclick="toggleHamburgerMenu();"></div>
+  <input class="tabradiobtn" type="radio" name="tabs" id="tab9" checked onchange="refreshDashboard();">
   <input class="tabradiobtn" type="radio" name="tabs" id="tab1">
   <input class="tabradiobtn" type="radio" name="tabs" id="tab2">
   <input class="tabradiobtn" type="radio" name="tabs" id="tab3">
   <input class="tabradiobtn" type="radio" name="tabs" id="tab4">
   <input class="tabradiobtn" type="radio" name="tabs" id="tab5">
   <input class="tabradiobtn" type="radio" name="tabs" id="tab6">
-  <input class="tabradiobtn" type="radio" name="tabs" id="tab7" checked>
+  <input class="tabradiobtn" type="radio" name="tabs" id="tab7">
   <input class="tabradiobtn" type="radio" name="tabs" id="tab8" onchange="loadWifi();">
   <div class="tabheaderholder">
+    <div class="brand"><span class="brand-dot"></span>TeslaUSB</div>
+    <label for="tab9" class="tablabel tablabel9">Dashboard</label>
     <label for="tab1" class="tablabel tablabel1">Diagnostics</label>
     <label for="tab2" class="tablabel tablabel2">Archiveloop log</label>
     <label for="tab3" class="tablabel tablabel3">Setup log</label>
@@ -854,6 +1085,38 @@ video {
       <svg class="settingsbutton" viewBox="0 0 38 38">
         <path d="M12 6l1-5c1-1 7-1 8 0l1 5a10 10 0 015 4l-16 6zM24.892 7.67l4.83-1.634c1.366.366 4.366 5.562 4 6.928l-3.83 3.366a10 10 0 01-.964 6.33L15.732 11.804zM29.892 19.67l3.83 3.366c.366 1.366-2.634 6.562-4 6.928l-4.83-1.634a10 10 0 01-5.964 2.33l2.804-16.856zM22 30l-1 5c-1 1-7 1-8 0l-1-5a10 10 0 01-5-4l16-6zM9.108 28.33l-4.83 1.634c-1.366-.366-4.366-5.562-4-6.928l3.83-3.366a10 10 0 01.964-6.33l13.196 10.856zM4.108 16.33l-3.83-3.366c-.366-1.366 2.634-6.562 4-6.928l4.83 1.634a10 10 0 015.964-2.33l-2.804 16.856z"/>
       </svg>
+    </div>
+  </div>
+
+  <div class="tab content9">
+    <div class="dash">
+      <section class="card card-wide" id="dash-archive">
+        <div class="card-head">
+          <h2>Archive</h2>
+          <span class="badge" id="dash-state">Loading...</span>
+        </div>
+        <div id="dash-archive-body" class="muted">Loading...</div>
+        <div class="card-actions">
+          <button class="btn btn-primary" id="dash-sync" onclick="dashSync(this);">Archive now</button>
+          <span class="muted small" id="dash-sync-msg"></span>
+        </div>
+      </section>
+      <section class="card">
+        <div class="card-head"><h2>System</h2><span class="muted small" id="dash-model"></span></div>
+        <div id="dash-system"></div>
+      </section>
+      <section class="card">
+        <div class="card-head"><h2>Storage</h2><span class="badge" id="dash-drives"></span></div>
+        <div id="dash-storage"></div>
+      </section>
+      <section class="card">
+        <div class="card-head"><h2>Wi-Fi</h2></div>
+        <div id="dash-network"></div>
+      </section>
+      <section class="card card-wide">
+        <div class="card-head"><h2>Recordings on the Pi</h2><span class="muted small" id="dash-clips-age"></span></div>
+        <div id="dash-clips"></div>
+      </section>
     </div>
   </div>
 
@@ -1881,8 +2144,9 @@ function showstatus() {
         wifiicon.attributes.strength.value = "-";
         wifiiconspan.setAttribute("title", "Not connected");
       } else {
+        var wifighz = statusvals.wifi_freq / 1000000000;
         wifiinfo = statusvals.wifi_ssid + ", " +
-                  (statusvals.wifi_freq/1000000000).toFixed(1) + " GHz, ";
+                  (wifighz >= 5.9 ? "6" : (wifighz >= 4.9 ? "5" : "2.4")) + " GHz, ";
         if (statusvals.wifi_ip == "") {
           wifiinfo += "no IP address";
         } else {
@@ -1930,12 +2194,6 @@ function readconfig() {
       const viewertab = document.querySelector(".tablabel7");
       recordingstab.style.display = "inline-block";
       viewertab.style.display = "inline-block";
-    } else if (numdrives > 0) {
-      const filesbtn = document.querySelector("#tab6");
-      filesbtn.checked = true;
-    } else {
-      const toolsbtn = document.querySelector("#tab4");
-      toolsbtn.checked = true;
     }
     const blebtn = document.getElementById("pairingdiv");
     if (config.uses_ble == "yes") {
@@ -3202,6 +3460,205 @@ function wifiApply(button) {
 }
 
 if (document.getElementById("tab8").checked) loadWifi();
+
+// ---- Dashboard tab ----
+function esc(v) {
+  return String(v === undefined || v === null ? "" : v)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function fmtBytes(b) {
+  if (b === null || b === undefined) return "–";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0; b = Number(b);
+  while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+  return (i === 0 ? b.toFixed(0) : b.toFixed(b >= 100 ? 0 : 1)) + " " + u[i];
+}
+function fmtDuration(sec) {
+  if (sec === null || sec === undefined) return "–";
+  sec = Math.max(0, Math.round(sec));
+  const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600),
+        m = Math.floor(sec % 3600 / 60), s = sec % 60;
+  if (d) return d + "d " + h + "h";
+  if (h) return h + "h " + m + "m";
+  if (m) return m + "m " + (m < 10 ? s + "s" : "");
+  return s + "s";
+}
+function fmtAgo(ts, now) {
+  if (!ts) return "–";
+  return fmtDuration(now - ts) + " ago";
+}
+function band(mhz) { return !mhz ? "" : (mhz >= 5900 ? "6 GHz" : (mhz >= 4900 ? "5 GHz" : "2.4 GHz")); }
+function bar(pct, cls, big) {
+  pct = Math.max(0, Math.min(100, pct || 0));
+  return '<div class="bar ' + (big ? "big " : "") + (cls || "") + '"><span style="width:' + pct.toFixed(1) + '%"></span></div>';
+}
+function level(pct, warnAt, badAt) { return pct >= badAt ? "bad" : (pct >= warnAt ? "warn" : "ok"); }
+function kv(k, v, cls) { return '<div class="kv"><span class="k">' + esc(k) + '</span><span class="v ' + (cls || "") + '">' + v + '</span></div>'; }
+function stat(label, value) { return '<div class="stat"><div class="label">' + esc(label) + '</div><div class="value">' + value + '</div></div>'; }
+
+const ARCHIVE_STATES = {
+  archiving:  ["Archiving", "busy"],
+  preparing:  ["Preparing archive", "busy"],
+  home_idle:  ["Home · up to date", "ok"],
+  away:       ["Away · recording", ""],
+  unknown:    ["Starting up", ""],
+};
+
+function renderArchive(a, now) {
+  const st = ARCHIVE_STATES[a.state] || [a.state, ""];
+  const badge = document.getElementById("dash-state");
+  badge.textContent = st[0];
+  badge.className = "badge " + st[1];
+  const body = document.getElementById("dash-archive-body");
+  let html = "";
+  if (a.state === "archiving") {
+    const pct = a.percent || 0;
+    html += '<div class="progress-top"><span class="progress-pct">' + pct + '%</span>' +
+            '<span class="muted">' + (a.eta_seconds === 0 ? "Finishing up" :
+               (a.eta_seconds ? "About " + fmtDuration(a.eta_seconds) + " left" : "Estimating time left...")) + '</span></div>';
+    html += bar(pct, "", true);
+    html += '<div class="stats">' +
+      stat("Files", (a.files_done || 0) + " of " + (a.files_total || 0)) +
+      stat("Events", a.events_total !== undefined ? a.events_total : "–") +
+      stat("Copied", fmtBytes(a.bytes_done) + " of " + fmtBytes(a.bytes_total)) +
+      stat("Speed", a.rate ? fmtBytes(a.rate) + "/s" : "–") +
+      stat("Running for", fmtDuration(a.elapsed)) + '</div>';
+  } else if (a.state === "away") {
+    html += '<div class="muted">The archive server isn\'t reachable, so TeslaUSB is recording. New clips will be archived when the car is back in Wi-Fi range.</div>';
+  } else if (a.state === "preparing") {
+    html += '<div class="muted">Checking for new clips...</div>';
+  } else {
+    html += '<div class="muted">Waiting for the next drive. Saved and Sentry clips are archived automatically when the car comes home.</div>';
+  }
+  if (a.last) {
+    const l = a.last;
+    html += '<div class="stats' + (a.state === "archiving" ? " last" : "") + '">' +
+      stat("Last archive", fmtAgo(l.finished, now)) +
+      stat("Result", l.success ? '<span class="v good">Completed</span>' : '<span class="v bad">Error</span>') +
+      stat("Archived", (l.files_archived || 0) + " of " + (l.files_total || 0) + " files") +
+      stat("Size", fmtBytes(l.bytes_total)) +
+      stat("Took", fmtDuration(l.seconds)) + '</div>';
+  }
+  body.className = "";
+  body.innerHTML = html;
+  document.getElementById("dash-sync").disabled = (a.state === "archiving" || a.state === "preparing");
+}
+
+function renderSystem(s) {
+  document.getElementById("dash-model").textContent = s.model || "";
+  const mem = s.memory || {};
+  const memPct = mem.total ? 100 * mem.used / mem.total : 0;
+  const temp = s.temp_c;
+  const tempCls = temp === null ? "" : (temp >= 80 ? "bad" : (temp >= 70 ? "warn" : "good"));
+  let power = '<span class="v good">OK</span>';
+  if (s.throttled) {
+    if (s.throttled.now.length) power = '<span class="v bad">' + esc(s.throttled.now.join(", ")) + '</span>';
+    else if (s.throttled.past.length) power = '<span class="v warn" title="' + esc(s.throttled.past.join(", ")) + '">Low voltage earlier</span>';
+  } else power = "–";
+  let html =
+    '<div class="metric"><div class="metric-row"><span>CPU</span><span class="v">' + (s.cpu_percent || 0).toFixed(0) + '%</span></div>' +
+      bar(s.cpu_percent, level(s.cpu_percent, 70, 90)) + '</div>' +
+    '<div class="metric"><div class="metric-row"><span>Memory</span><span class="v">' + fmtBytes(mem.used) + ' / ' + fmtBytes(mem.total) + '</span></div>' +
+      bar(memPct, level(memPct, 75, 90)) + '</div>' +
+    kv("Temperature", temp === null ? "–" : temp.toFixed(1) + " °C", tempCls) +
+    kv("Power", power) +
+    kv("Load (1/5/15 min)", (s.load || []).map(function(x) { return x.toFixed(2); }).join(" · ")) +
+    kv("Uptime", fmtDuration(s.uptime));
+  document.getElementById("dash-system").innerHTML = html;
+}
+
+function renderStorage(st, now) {
+  const drives = document.getElementById("dash-drives");
+  drives.textContent = st.drives_connected ? "Connected to car" : "Not connected";
+  drives.className = "badge " + (st.drives_connected ? "ok" : "");
+  const bf = st.backingfiles || {};
+  const pct = bf.total ? 100 * bf.used / bf.total : 0;
+  const sn = st.snapshots || {};
+  let html =
+    '<div class="metric"><div class="metric-row"><span>SD card</span><span class="v">' + fmtBytes(bf.used) + ' / ' + fmtBytes(bf.total) + '</span></div>' +
+      bar(pct, level(pct, 85, 95)) + '</div>' +
+    kv("Free space", fmtBytes(bf.free)) +
+    kv("Dashcam drive", fmtBytes(st.cam_drive_size)) +
+    kv("Snapshots", (sn.count || 0) + (sn.newest ? " · newest " + fmtAgo(sn.newest, now) : "")) +
+    kv("History kept since", sn.oldest ? new Date(sn.oldest * 1000).toLocaleString() : "–");
+  document.getElementById("dash-storage").innerHTML = html;
+}
+
+function renderNetwork(n) {
+  if (!n || !n.ssid) {
+    document.getElementById("dash-network").innerHTML = '<div class="muted">Not connected to Wi-Fi.</div>';
+    return;
+  }
+  const sig = n.signal_dbm;
+  // map -90..-30 dBm onto 0..100%
+  const q = sig === undefined ? 0 : Math.max(0, Math.min(100, (sig + 90) * 100 / 60));
+  const label = sig === undefined ? "" : (sig >= -55 ? "Excellent" : sig >= -67 ? "Good" : sig >= -75 ? "Fair" : "Weak");
+  let html =
+    '<div class="metric"><div class="metric-row"><span>Signal</span><span class="v">' +
+      (sig === undefined ? "–" : sig + " dBm · " + label) + '</span></div>' +
+      bar(q, q >= 60 ? "ok" : (q >= 35 ? "warn" : "bad")) + '</div>' +
+    kv("Network", esc(n.ssid)) +
+    kv("Band", band(n.freq_mhz) || "–") +
+    kv("Address", esc(n.ip || "–"));
+  document.getElementById("dash-network").innerHTML = html;
+}
+
+function renderClips(c, now) {
+  const rows = (c.folders || []).filter(function(f) { return f.files > 0; });
+  document.getElementById("dash-clips-age").textContent = c.generated ? "updated " + fmtAgo(c.generated, now) : "";
+  if (!rows.length) {
+    document.getElementById("dash-clips").innerHTML = '<div class="muted">No recordings on the Pi right now.</div>';
+    return;
+  }
+  let files = 0, bytes = 0;
+  let html = '<table class="cliptable"><thead><tr><th>Folder</th><th class="n">Events</th><th class="n">Files</th><th class="n">Size</th></tr></thead><tbody>';
+  rows.forEach(function(f) {
+    files += f.files; bytes += f.bytes;
+    html += '<tr><td>' + esc(f.label) + (f.folder.indexOf("Encrypted") === 0 ? '<span class="lock">encrypted</span>' : "") +
+            '</td><td class="n">' + (f.events === null ? "–" : f.events) + '</td><td class="n">' + f.files +
+            '</td><td class="n">' + fmtBytes(f.bytes) + '</td></tr>';
+  });
+  html += '<tr class="total"><td>Total</td><td></td><td class="n">' + files + '</td><td class="n">' + fmtBytes(bytes) + '</td></tr></tbody></table>';
+  document.getElementById("dash-clips").innerHTML = html;
+}
+
+var dashBusy = false;
+function refreshDashboard() {
+  if (dashBusy) return;
+  dashBusy = true;
+  fetch("cgi-bin/dashboard.sh", {cache: "no-store"})
+    .then(function(r) { return r.json(); })
+    .then(function(d) {
+      renderArchive(d.archive || {}, d.time);
+      renderSystem(d.system || {});
+      renderStorage(d.storage || {}, d.time);
+      renderNetwork(d.network);
+      renderClips(d.clips || {}, d.time);
+    })
+    .catch(function() {
+      const badge = document.getElementById("dash-state");
+      badge.textContent = "Can't reach TeslaUSB";
+      badge.className = "badge bad";
+    })
+    .finally(function() { dashBusy = false; });
+}
+
+function dashSync(button) {
+  button.disabled = true;
+  fetch("cgi-bin/trigger_sync.sh", {cache: "no-store"}).then(function() {
+    document.getElementById("dash-sync-msg").textContent = "Archive started. Progress will appear above in a few seconds.";
+    setTimeout(refreshDashboard, 3000);
+  }).catch(function() {
+    document.getElementById("dash-sync-msg").textContent = "Couldn't start the archive.";
+    button.disabled = false;
+  });
+}
+
+setInterval(function() {
+  if (document.getElementById("tab9").checked && !document.hidden) refreshDashboard();
+}, 5000);
+if (document.getElementById("tab9").checked) refreshDashboard();
 
 setCurrentTabName();
 
