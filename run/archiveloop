@@ -558,7 +558,7 @@ function archive_teslacam_clips () {
   local bytes_total=0
   if [[ "$total_count" -gt 0 ]]
   then
-    bytes_total=$( (cd "$overlaymerged"; xargs -a "$sentrylist" -d '\n' stat -L -c %s 2> /dev/null || true) | awk '{s+=$1} END {printf "%d", s}')
+    bytes_total=$( (cd "$overlaymerged"; xargs -a "$sentrylist" -d '\n' stat -L -c %s 2> /dev/null || true) | awk '{s+=$1} END {printf "%.0f", s}')
   fi
   set_archive_state archiving files_total="$total_count" events_total="$event_count" bytes_total="${bytes_total:-0}"
 
