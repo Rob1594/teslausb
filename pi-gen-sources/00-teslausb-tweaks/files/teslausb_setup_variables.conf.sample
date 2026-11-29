@@ -148,6 +148,12 @@ export CAM_SIZE=40G
 # export WEB_USERNAME='pi'
 # export WEB_PASSWORD='raspberry'
 
+# The web interface's Wi-Fi tab can add, remove and re-prioritize the Wi-Fi
+# networks TeslaUSB connects to. Changing them requires the web login above.
+# To allow changes without a login (only on a network you fully trust),
+# uncomment this:
+#export WIFI_SETTINGS_ALLOW_NO_AUTH=true
+
 # Uncomment this if you are using Raspberry Pi OS and want to set the time
 # zone to something other than the default 'BST' timezone.
 # If you are using Armbian then Armbian likely already set the correct time

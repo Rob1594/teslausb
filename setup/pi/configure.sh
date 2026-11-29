@@ -368,6 +368,7 @@ function install_archive_scripts () {
   copy_script run/archiveloop "$install_path"
   copy_script run/waitforidle "$install_path"
   copy_script run/remountfs_rw "$install_path"
+  copy_script run/wifi-manager "$install_path"
   copy_script run/awake_start "$install_path"
   copy_script run/awake_stop "$install_path"
   log_progress "Installing archive module scripts"

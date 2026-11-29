@@ -214,7 +214,8 @@ iframe {
 #tab4:checked ~ .tab.content4,
 #tab5:checked ~ .tab.content5,
 #tab6:checked ~ .tab.content6,
-#tab7:checked ~ .tab.content7 {
+#tab7:checked ~ .tab.content7,
+#tab8:checked ~ .tab.content8 {
   visibility: visible;
 }
 
@@ -231,7 +232,8 @@ iframe {
   #tab4:checked ~ .tabheaderholder .tablabel4,
   #tab5:checked ~ .tabheaderholder .tablabel5,
   #tab6:checked ~ .tabheaderholder .tablabel6,
-  #tab7:checked ~ .tabheaderholder .tablabel7 {
+  #tab7:checked ~ .tabheaderholder .tablabel7,
+  #tab8:checked ~ .tabheaderholder .tablabel8 {
     border-bottom: 3px solid red;
     color: #000;
     z-index:11;
@@ -253,6 +255,22 @@ iframe {
     max-width: 100%;
   }
 }
+
+
+/* Wi-Fi settings tab */
+.wifitab { padding: 10px; overflow-y: auto; height: calc(100% - 20px); max-width: 720px; }
+.wifitab h3 { margin: 18px 0 8px 0; }
+.wifitab table { border-collapse: collapse; width: 100%; }
+.wifitab th, .wifitab td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #ddd; }
+.wifitab td.num, .wifitab th.num { width: 90px; }
+.wifitab input[type=number] { width: 70px; }
+.wifitab input[type=text], .wifitab input[type=password] { width: 220px; }
+.wifitab .connected { color: green; font-weight: bold; }
+.wifitab .wifimsg { margin: 8px 0; min-height: 1.2em; }
+.wifitab .wifimsg.error { color: #b00; }
+.wifitab .hint { color: #666; font-size: 90%; }
+.wifitab .addform div { margin: 6px 0; }
+.wifitab .addform label { display: inline-block; width: 110px; }
 
 /*hide music tab by default */
 .tablabel5,
@@ -817,6 +835,7 @@ video {
   <input class="tabradiobtn" type="radio" name="tabs" id="tab5">
   <input class="tabradiobtn" type="radio" name="tabs" id="tab6">
   <input class="tabradiobtn" type="radio" name="tabs" id="tab7" checked>
+  <input class="tabradiobtn" type="radio" name="tabs" id="tab8" onchange="loadWifi();">
   <div class="tabheaderholder">
     <label for="tab1" class="tablabel tablabel1">Diagnostics</label>
     <label for="tab2" class="tablabel tablabel2">Archiveloop log</label>
@@ -825,6 +844,7 @@ video {
     <label for="tab5" class="tablabel tablabel5">Recordings</label>
     <label for="tab6" class="tablabel tablabel6">Files</label>
     <label for="tab7" class="tablabel tablabel7">Viewer</label>
+    <label for="tab8" class="tablabel tablabel8" onclick="loadWifi();">Wi-Fi</label>
 
     <div class="stretchable"></div>
 
@@ -932,6 +952,30 @@ video {
         </div>
       <p>
       <button class="group2" id="rebootbutton" onclick="rebootfunc(this);">Restart Raspberry Pi</button><span id="reboottext" style="padding-left:20px;"></span>
+    </div>
+  </div>
+
+  <div class="tab content8">
+    <div class="wifitab">
+      <div id="wificurrent" class="hint">Loading...</div>
+      <div id="wifimsg" class="wifimsg"></div>
+      <h3>Saved networks</h3>
+      <p class="hint">TeslaUSB joins the available network with the highest priority. Passwords are never shown.</p>
+      <table>
+        <thead><tr><th>Network</th><th class="num">Priority</th><th></th></tr></thead>
+        <tbody id="wifitable"></tbody>
+      </table>
+      <h3>Add a network or change a password</h3>
+      <div class="addform">
+        <div><label for="wifinewssid">Network name</label><input type="text" id="wifinewssid" maxlength="32" autocomplete="off"></div>
+        <div><label for="wifinewpsk">Password</label><input type="password" id="wifinewpsk" maxlength="64" autocomplete="new-password"></div>
+        <div><label for="wifinewprio">Priority</label><input type="number" id="wifinewprio" min="0" max="999" value="10"></div>
+        <div><button class="group2 wifiedit" onclick="wifiAdd();">Save network</button></div>
+      </div>
+      <h3>Apply</h3>
+      <p class="hint">Changes are saved immediately and used the next time TeslaUSB connects.
+        "Reconnect now" applies them right away; this page may lose its connection for a moment.</p>
+      <button class="group2 wifiedit" onclick="wifiApply(this);">Reconnect now</button>
     </div>
   </div>
 
@@ -3040,6 +3084,124 @@ function setCurrentTabName() {
   const tabname = document.querySelector(".currenttabname");
   tabname.innerText = checkedlabel;
 }
+
+// ---- Wi-Fi settings tab ----
+var wifiState = null;
+
+function wifiMessage(text, isError) {
+  const el = document.getElementById("wifimsg");
+  el.textContent = text || "";
+  el.classList.toggle("error", !!isError);
+}
+
+function wifiBandLabel(mhz) {
+  if (!mhz) return "";
+  return mhz >= 5900 ? "6 GHz" : (mhz >= 4900 ? "5 GHz" : "2.4 GHz");
+}
+
+function renderWifi(state) {
+  wifiState = state;
+  const cur = state.current;
+  const curEl = document.getElementById("wificurrent");
+  if (cur && cur.ssid) {
+    let text = "Connected to " + cur.ssid;
+    if (cur.freq_mhz) text += " (" + wifiBandLabel(cur.freq_mhz) + ")";
+    if (cur.signal_dbm !== undefined) text += ", signal " + cur.signal_dbm + " dBm";
+    curEl.textContent = text;
+  } else {
+    curEl.textContent = "Not connected to Wi-Fi.";
+  }
+
+  const tbody = document.getElementById("wifitable");
+  tbody.textContent = "";
+  state.networks.forEach(function(net) {
+    const tr = document.createElement("tr");
+    const name = document.createElement("td");
+    name.textContent = net.ssid;
+    if (cur && cur.ssid === net.ssid) {
+      const badge = document.createElement("span");
+      badge.className = "connected";
+      badge.textContent = "  ✓ connected";
+      name.appendChild(badge);
+    }
+    const prioTd = document.createElement("td");
+    prioTd.className = "num";
+    const prio = document.createElement("input");
+    prio.type = "number"; prio.min = 0; prio.max = 999; prio.value = net.priority;
+    prio.className = "wifiedit";
+    prio.onchange = function() { wifiPost({action: "set", ssid: net.ssid, priority: prio.value}, "Priority saved."); };
+    prioTd.appendChild(prio);
+    const actTd = document.createElement("td");
+    const rm = document.createElement("button");
+    rm.textContent = "Remove";
+    rm.className = "wifiedit";
+    rm.onclick = function() {
+      if (rm.dataset.confirm) {
+        wifiPost({action: "remove", ssid: net.ssid}, "Removed " + net.ssid + ".");
+      } else {
+        rm.dataset.confirm = "1";
+        rm.textContent = "Click again to remove";
+        setTimeout(function() { delete rm.dataset.confirm; rm.textContent = "Remove"; }, 5000);
+      }
+    };
+    actTd.appendChild(rm);
+    tr.appendChild(name); tr.appendChild(prioTd); tr.appendChild(actTd);
+    tbody.appendChild(tr);
+  });
+
+  document.querySelectorAll(".wifitab .wifiedit").forEach(function(el) { el.disabled = !state.can_edit; });
+  if (!state.can_edit) {
+    wifiMessage("Read-only: turn on web login (WEB_USERNAME and WEB_PASSWORD) to change Wi-Fi from this page.", false);
+  }
+}
+
+function loadWifi() {
+  fetch("cgi-bin/wifi.sh", {cache: "no-store"})
+    .then(function(r) { return r.json(); })
+    .then(renderWifi)
+    .catch(function() { wifiMessage("Couldn't load Wi-Fi settings.", true); });
+}
+
+function wifiPost(body, okText) {
+  wifiMessage("Saving...", false);
+  return fetch("cgi-bin/wifi.sh", {
+    method: "POST",
+    headers: {"Content-Type": "application/json", "X-Requested-With": "teslausb"},
+    body: JSON.stringify(body)
+  }).then(function(r) {
+    return r.json().then(function(data) { return {ok: r.ok, data: data}; });
+  }).then(function(res) {
+    if (!res.ok) { wifiMessage(res.data.error || "Request failed.", true); if (wifiState) renderWifi(wifiState); return false; }
+    renderWifi(res.data);
+    wifiMessage(okText, false);
+    return true;
+  }).catch(function() {
+    wifiMessage("Lost connection to TeslaUSB. If you clicked Reconnect, wait a minute and reload.", true);
+    return false;
+  });
+}
+
+function wifiAdd() {
+  const ssid = document.getElementById("wifinewssid").value;
+  const pskEl = document.getElementById("wifinewpsk");
+  const prio = document.getElementById("wifinewprio").value;
+  wifiPost({action: "set", ssid: ssid, psk: pskEl.value, priority: prio}, "Saved " + ssid + ".")
+    .then(function(ok) { if (ok) { pskEl.value = ""; document.getElementById("wifinewssid").value = ""; } });
+}
+
+function wifiApply(button) {
+  if (!button.dataset.confirm) {
+    button.dataset.confirm = "1";
+    button.textContent = "Click again to reconnect";
+    setTimeout(function() { delete button.dataset.confirm; button.textContent = "Reconnect now"; }, 5000);
+    return;
+  }
+  delete button.dataset.confirm;
+  button.textContent = "Reconnect now";
+  wifiPost({action: "apply"}, "Reconnecting. Reload this page in about a minute.");
+}
+
+if (document.getElementById("tab8").checked) loadWifi();
 
 setCurrentTabName();
 

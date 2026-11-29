@@ -1,0 +1,562 @@
+#!/usr/bin/env python3
+"""
+wifi-manager: list, add/update, remove and apply Wi-Fi client networks for
+TeslaUSB, for use from the command line and from the web UI.
+
+Supports both network stacks TeslaUSB runs on:
+  * wpa_supplicant  (older images, e.g. Raspberry Pi OS Buster)
+  * NetworkManager  (newer images, e.g. Raspberry Pi OS Bookworm)
+
+Passwords are write-only: they are never printed or returned. With
+wpa_supplicant they are stored as the derived 256-bit PSK rather than in
+plain text.
+
+Usage:
+  wifi-manager list
+  wifi-manager set --ssid SSID --priority N [--psk-stdin]
+  wifi-manager remove --ssid SSID
+  wifi-manager apply
+  wifi-manager cgi METHOD REMOTE_USER CONTENT_TYPE X_REQUESTED_WITH
+
+Must run as root. Kept compatible with Python 3.7.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+WPA_CONF = os.environ.get("WIFI_MANAGER_WPA_CONF",
+                          "/etc/wpa_supplicant/wpa_supplicant.conf")
+SETUP_CONF = os.environ.get("WIFI_MANAGER_SETUP_CONF",
+                            "/root/teslausb_setup_variables.conf")
+IFACE = os.environ.get("WIFI_MANAGER_IFACE", "wlan0")
+AP_CONNECTION = "TESLAUSB_AP"
+MAX_PRIORITY = 999
+MAX_BODY = 4096
+
+DEFAULT_WPA_HEADER = [
+    "ctrl_interface=DIR=/var/run/wpa_supplicant GROUP=netdev",
+    "update_config=1",
+    "country=US",
+]
+
+
+class UserError(Exception):
+    """An error caused by bad input, safe to show to the user."""
+
+
+# --------------------------------------------------------------------------
+# helpers
+
+def run(cmd, check=True, input_text=None):
+    try:
+        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                input=input_text, universal_newlines=True)
+    except FileNotFoundError:
+        if check:
+            raise RuntimeError("%s is not installed" % cmd[0])
+        return subprocess.CompletedProcess(cmd, 127, "", "%s not found" % cmd[0])
+    if check and result.returncode != 0:
+        raise RuntimeError("%s failed: %s" % (cmd[0], result.stderr.strip()))
+    return result
+
+
+def validate_ssid(ssid):
+    if not isinstance(ssid, str):
+        raise UserError("Network name is required.")
+    raw = ssid.encode("utf-8")
+    if not 1 <= len(raw) <= 32:
+        raise UserError("Network name must be 1 to 32 bytes long.")
+    if any(ord(c) < 0x20 or ord(c) == 0x7f for c in ssid):
+        raise UserError("Network name contains control characters.")
+    return ssid
+
+
+def validate_psk(psk):
+    if not isinstance(psk, str):
+        raise UserError("Password is required.")
+    if re.fullmatch(r"[0-9A-Fa-f]{64}", psk):
+        return psk
+    if not 8 <= len(psk) <= 63:
+        raise UserError("Password must be 8 to 63 characters long.")
+    if any(not 0x20 <= ord(c) <= 0x7e for c in psk):
+        raise UserError("Password may only contain printable ASCII characters.")
+    return psk
+
+
+def validate_priority(priority):
+    try:
+        value = int(priority)
+    except (TypeError, ValueError):
+        raise UserError("Priority must be a whole number.")
+    if not 0 <= value <= MAX_PRIORITY:
+        raise UserError("Priority must be between 0 and %d." % MAX_PRIORITY)
+    return value
+
+
+class WritableRoot(object):
+    """Temporarily remount / read-write if it is mounted read-only."""
+
+    def __init__(self):
+        self.remounted = False
+
+    def __enter__(self):
+        if os.environ.get("WIFI_MANAGER_NO_REMOUNT"):
+            return self
+        opts = run(["findmnt", "-n", "-o", "OPTIONS", "/"], check=False).stdout
+        if "ro" in opts.strip().split(","):
+            run(["mount", "/", "-o", "remount,rw"])
+            self.remounted = True
+        return self
+
+    def __exit__(self, *exc):
+        os.sync()
+        if self.remounted:
+            # Best effort: a busy filesystem can refuse to go back to
+            # read-only. TeslaUSB makes it read-only again on next boot.
+            run(["mount", "/", "-o", "remount,ro"], check=False)
+        return False
+
+
+def atomic_write(path, text, mode=0o600):
+    directory = os.path.dirname(path) or "."
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".wifi-manager.")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def current_connection():
+    """Return the network wlan0 is connected to, or None."""
+    info = {}
+    result = run(["iw", "dev", IFACE, "link"], check=False)
+    for line in result.stdout.splitlines():
+        line = line.strip()
+        if line.startswith("SSID:"):
+            info["ssid"] = line[5:].strip()
+        elif line.startswith("freq:"):
+            try:
+                info["freq_mhz"] = int(float(line[5:].strip()))
+            except ValueError:
+                pass
+        elif line.startswith("signal:"):
+            match = re.search(r"-?\d+", line)
+            if match:
+                info["signal_dbm"] = int(match.group(0))
+
+    # Fallbacks for systems without the `iw` tool.
+    if "ssid" not in info:
+        ssid = run(["iwgetid", "-r", IFACE], check=False).stdout.strip()
+        if ssid:
+            info["ssid"] = ssid
+    if "ssid" in info and "freq_mhz" not in info:
+        freq = run(["iwgetid", "-f", "-r", IFACE], check=False).stdout.strip()
+        try:
+            info["freq_mhz"] = int(float(freq) / 1e6) if float(freq) > 1e6 \
+                else int(float(freq) * 1000)
+        except ValueError:
+            pass
+    if "ssid" in info and "signal_dbm" not in info:
+        try:
+            with open("/proc/net/wireless") as f:
+                for line in f:
+                    if line.strip().startswith(IFACE + ":"):
+                        info["signal_dbm"] = int(float(line.split()[3]))
+        except (OSError, IndexError, ValueError):
+            pass
+    return info or None
+
+
+# --------------------------------------------------------------------------
+# wpa_supplicant backend
+
+def decode_wpa_ssid(value):
+    if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+        return value[1:-1]
+    if re.fullmatch(r"(?:[0-9A-Fa-f]{2})+", value):
+        return bytes.fromhex(value).decode("utf-8", "replace")
+    return value
+
+
+def encode_wpa_ssid(ssid):
+    if all(0x20 <= ord(c) <= 0x7e for c in ssid) and '"' not in ssid \
+            and "\\" not in ssid:
+        return '"%s"' % ssid
+    return ssid.encode("utf-8").hex()
+
+
+def derive_psk(ssid, psk):
+    """Same result as wpa_passphrase: PBKDF2-HMAC-SHA1, 4096 rounds."""
+    if re.fullmatch(r"[0-9A-Fa-f]{64}", psk):
+        return psk.lower()
+    return hashlib.pbkdf2_hmac("sha1", psk.encode("ascii"),
+                               ssid.encode("utf-8"), 4096, 32).hex()
+
+
+class WpaConfig(object):
+    def __init__(self, header, networks):
+        self.header = header        # list of lines outside network blocks
+        self.networks = networks    # list of lists of (key, value) / (None, line)
+
+    @classmethod
+    def load(cls, path):
+        try:
+            with open(path) as f:
+                text = f.read()
+        except FileNotFoundError:
+            return cls(list(DEFAULT_WPA_HEADER), [])
+        header, networks, current = [], [], None
+        for line in text.splitlines():
+            stripped = line.strip()
+            if current is None:
+                if re.match(r"^network\s*=\s*\{\s*$", stripped):
+                    current = []
+                else:
+                    header.append(line)
+                continue
+            if stripped == "}":
+                networks.append(current)
+                current = None
+            elif not stripped or stripped.startswith("#"):
+                current.append((None, stripped))
+            else:
+                key, _, value = stripped.partition("=")
+                current.append((key.strip(), value.strip()))
+        if current is not None:
+            raise RuntimeError("%s has an unterminated network block" % path)
+        while header and not header[-1].strip():
+            header.pop()
+        return cls(header, networks)
+
+    def render(self):
+        out = list(self.header)
+        for net in self.networks:
+            out.append("")
+            out.append("network={")
+            for key, value in net:
+                out.append("    %s" % value if key is None
+                           else "    %s=%s" % (key, value))
+            out.append("}")
+        return "\n".join(out) + "\n"
+
+    @staticmethod
+    def get(net, key, default=None):
+        for k, v in net:
+            if k == key:
+                return v
+        return default
+
+    @staticmethod
+    def put(net, key, value):
+        for i, (k, _) in enumerate(net):
+            if k == key:
+                net[i] = (key, value)
+                return
+        net.append((key, value))
+
+    def find(self, ssid):
+        for net in self.networks:
+            if decode_wpa_ssid(self.get(net, "ssid", "")) == ssid:
+                return net
+        return None
+
+
+class WpaBackend(object):
+    name = "wpa_supplicant"
+
+    def list(self):
+        conf = WpaConfig.load(WPA_CONF)
+        result = []
+        for net in conf.networks:
+            ssid = conf.get(net, "ssid")
+            if ssid is None or conf.get(net, "mode") == "2":  # skip AP blocks
+                continue
+            try:
+                priority = int(conf.get(net, "priority", "0"))
+            except ValueError:
+                priority = 0
+            result.append({"ssid": decode_wpa_ssid(ssid), "priority": priority})
+        return result
+
+    def set(self, ssid, priority, psk=None):
+        conf = WpaConfig.load(WPA_CONF)
+        net = conf.find(ssid)
+        if net is None:
+            if psk is None:
+                raise UserError("A password is required to add a new network.")
+            net = []
+            conf.networks.append(net)
+            conf.put(net, "ssid", encode_wpa_ssid(ssid))
+        if psk is not None:
+            conf.put(net, "psk", derive_psk(ssid, psk))
+            conf.put(net, "key_mgmt", "WPA-PSK")
+        conf.put(net, "priority", str(priority))
+        with WritableRoot():
+            atomic_write(WPA_CONF, conf.render())
+
+    def remove(self, ssid):
+        conf = WpaConfig.load(WPA_CONF)
+        net = conf.find(ssid)
+        if net is None:
+            raise UserError("No saved network named %r." % ssid)
+        if len(self.list()) <= 1:
+            raise UserError("Can't remove the only saved network; add another one first.")
+        conf.networks.remove(net)
+        with WritableRoot():
+            atomic_write(WPA_CONF, conf.render())
+
+    def apply(self):
+        run(["wpa_cli", "-i", IFACE, "reconfigure"])
+
+
+# --------------------------------------------------------------------------
+# NetworkManager backend
+
+def nm_split(line):
+    """Split an `nmcli -t` line on unescaped colons."""
+    fields, buf, escaped = [], [], False
+    for ch in line:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+        elif ch == "\\":
+            escaped = True
+        elif ch == ":":
+            fields.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    fields.append("".join(buf))
+    return fields
+
+
+class NmBackend(object):
+    name = "NetworkManager"
+
+    def _connections(self):
+        out = run(["nmcli", "-t", "-f", "NAME,UUID,TYPE", "connection", "show"]).stdout
+        conns = []
+        for line in out.splitlines():
+            fields = nm_split(line)
+            if len(fields) < 3 or fields[2] != "802-11-wireless":
+                continue
+            name, uuid = fields[0], fields[1]
+            if name == AP_CONNECTION:
+                continue
+            props = run(["nmcli", "-g",
+                         "802-11-wireless.ssid,802-11-wireless.mode,"
+                         "connection.autoconnect-priority",
+                         "connection", "show", uuid]).stdout.splitlines()
+            props += [""] * (3 - len(props))
+            if props[1] == "ap":
+                continue
+            try:
+                priority = int(props[2] or 0)
+            except ValueError:
+                priority = 0
+            conns.append({"uuid": uuid, "ssid": props[0], "priority": priority})
+        return conns
+
+    def _find(self, ssid):
+        for conn in self._connections():
+            if conn["ssid"] == ssid:
+                return conn
+        return None
+
+    def list(self):
+        return [{"ssid": c["ssid"], "priority": c["priority"]}
+                for c in self._connections()]
+
+    def set(self, ssid, priority, psk=None):
+        conn = self._find(ssid)
+        with WritableRoot():
+            if conn is None:
+                if psk is None:
+                    raise UserError("A password is required to add a new network.")
+                run(["nmcli", "connection", "add", "type", "wifi",
+                     "ifname", IFACE, "con-name", ssid, "ssid", ssid,
+                     "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", psk,
+                     "connection.autoconnect", "yes",
+                     "connection.autoconnect-priority", str(priority)])
+            else:
+                cmd = ["nmcli", "connection", "modify", conn["uuid"],
+                       "connection.autoconnect-priority", str(priority)]
+                if psk is not None:
+                    cmd += ["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", psk]
+                run(cmd)
+
+    def remove(self, ssid):
+        conn = self._find(ssid)
+        if conn is None:
+            raise UserError("No saved network named %r." % ssid)
+        if len(self._connections()) <= 1:
+            raise UserError("Can't remove the only saved network; add another one first.")
+        with WritableRoot():
+            run(["nmcli", "connection", "delete", conn["uuid"]])
+
+    def apply(self):
+        # Let NetworkManager pick the best available connection by priority.
+        run(["nmcli", "device", "connect", IFACE])
+
+
+def get_backend():
+    forced = os.environ.get("WIFI_MANAGER_BACKEND")
+    if forced == "nm":
+        return NmBackend()
+    if forced == "wpa":
+        return WpaBackend()
+    active = run(["systemctl", "is-active", "--quiet", "NetworkManager"],
+                 check=False).returncode == 0
+    return NmBackend() if active else WpaBackend()
+
+
+def list_payload(backend):
+    networks = sorted(backend.list(), key=lambda n: (-n["priority"], n["ssid"].lower()))
+    return {"backend": backend.name, "networks": networks,
+            "current": current_connection()}
+
+
+# --------------------------------------------------------------------------
+# CGI front end (called by teslausb-www/html/cgi-bin/wifi.sh via sudo)
+
+def setup_var(name):
+    try:
+        with open(SETUP_CONF) as f:
+            for line in f:
+                match = re.match(r"^\s*export\s+%s=(['\"]?)(.*)\1\s*$" % name, line)
+                if match:
+                    return match.group(2)
+    except FileNotFoundError:
+        pass
+    return None
+
+
+def cgi_reply(status, payload):
+    sys.stdout.write("Status: %s\r\nContent-Type: application/json\r\n"
+                     "Cache-Control: no-store\r\n\r\n" % status)
+    sys.stdout.write(json.dumps(payload))
+    sys.stdout.flush()
+
+
+def cgi(method, remote_user, content_type, requested_with):
+    backend = get_backend()
+    can_edit = bool(remote_user) or setup_var("WIFI_SETTINGS_ALLOW_NO_AUTH") == "true"
+
+    if method == "GET":
+        payload = list_payload(backend)
+        payload["can_edit"] = can_edit
+        return cgi_reply("200 OK", payload)
+
+    if method != "POST":
+        return cgi_reply("405 Method Not Allowed", {"error": "Method not allowed."})
+
+    # Require a JSON body and a custom header. Browsers won't send either
+    # cross-site without a CORS preflight, which this server never approves,
+    # so other web pages can't change the Wi-Fi settings behind your back.
+    if requested_with != "teslausb" or \
+            not content_type.lower().startswith("application/json"):
+        return cgi_reply("403 Forbidden", {"error": "Request rejected."})
+    if not can_edit:
+        return cgi_reply("403 Forbidden", {
+            "error": "Changing Wi-Fi from the web page requires web login. Set "
+                     "WEB_USERNAME and WEB_PASSWORD in teslausb_setup_variables.conf "
+                     "and re-run setup, or set WIFI_SETTINGS_ALLOW_NO_AUTH=true."})
+
+    try:
+        body = json.loads(sys.stdin.read(MAX_BODY) or "{}")
+        if not isinstance(body, dict):
+            raise ValueError
+    except ValueError:
+        return cgi_reply("400 Bad Request", {"error": "Malformed request."})
+
+    try:
+        action = body.get("action")
+        if action == "set":
+            ssid = validate_ssid(body.get("ssid"))
+            priority = validate_priority(body.get("priority"))
+            psk = body.get("psk") or None
+            if psk is not None:
+                psk = validate_psk(psk)
+            backend.set(ssid, priority, psk)
+        elif action == "remove":
+            backend.remove(validate_ssid(body.get("ssid")))
+        elif action == "apply":
+            backend.apply()
+        else:
+            raise UserError("Unknown action.")
+    except UserError as e:
+        return cgi_reply("400 Bad Request", {"error": str(e)})
+    except Exception as e:  # pylint: disable=broad-except
+        return cgi_reply("500 Internal Server Error", {"error": str(e)})
+
+    payload = list_payload(backend)
+    payload["can_edit"] = can_edit
+    return cgi_reply("200 OK", payload)
+
+
+# --------------------------------------------------------------------------
+# command line
+
+def main(argv):
+    parser = argparse.ArgumentParser(prog="wifi-manager")
+    sub = parser.add_subparsers(dest="command")
+    sub.add_parser("list")
+    p_set = sub.add_parser("set")
+    p_set.add_argument("--ssid", required=True)
+    p_set.add_argument("--priority", required=True)
+    p_set.add_argument("--psk-stdin", action="store_true",
+                       help="read the password from the first line of stdin")
+    p_rm = sub.add_parser("remove")
+    p_rm.add_argument("--ssid", required=True)
+    sub.add_parser("apply")
+    p_cgi = sub.add_parser("cgi")
+    p_cgi.add_argument("method")
+    p_cgi.add_argument("remote_user", nargs="?", default="")
+    p_cgi.add_argument("content_type", nargs="?", default="")
+    p_cgi.add_argument("requested_with", nargs="?", default="")
+    args = parser.parse_args(argv)
+
+    if args.command == "cgi":
+        cgi(args.method, args.remote_user, args.content_type, args.requested_with)
+        return 0
+
+    backend = get_backend()
+    try:
+        if args.command == "list":
+            print(json.dumps(list_payload(backend), indent=2))
+        elif args.command == "set":
+            psk = None
+            if args.psk_stdin:
+                psk = validate_psk(sys.stdin.readline().rstrip("\n"))
+            backend.set(validate_ssid(args.ssid), validate_priority(args.priority), psk)
+            print("Saved %s." % args.ssid)
+        elif args.command == "remove":
+            backend.remove(validate_ssid(args.ssid))
+            print("Removed %s." % args.ssid)
+        elif args.command == "apply":
+            backend.apply()
+            print("Reconnecting using the saved networks.")
+        else:
+            parser.print_help()
+            return 2
+    except UserError as e:
+        print("error: %s" % e, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
