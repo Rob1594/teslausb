@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+"""
+teslausb-stats: one JSON snapshot of everything the web dashboard shows.
+
+  * archive: current state, progress of a running archive (bytes, percent,
+    files, transfer rate, time remaining) and the result of the last run
+  * system: CPU, load, memory, temperature, power/throttling, uptime, model
+  * storage: SD card / backingfiles usage, camera drive size, snapshots
+  * network: Wi-Fi network, band, signal and address
+  * clips: count and total size of recordings on the Pi, per folder
+
+Usage:
+  teslausb-stats            print JSON
+  teslausb-stats cgi        print a CGI response (used by cgi-bin/dashboard.sh)
+
+Must run as root (reads snapshots and runs vcgencmd). Python 3.5+.
+"""
+
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+
+STATUS_FILE = os.environ.get("TESLAUSB_ARCHIVE_STATUS", "/tmp/archive_status.json")
+LAST_FILE = os.environ.get("TESLAUSB_ARCHIVE_LAST", "/mutable/archive_last.json")
+RSYNC_LOG = os.environ.get("TESLAUSB_RSYNC_LOG", "/tmp/rsynclog")
+CLIPS_ROOT = os.environ.get("TESLAUSB_CLIPS_ROOT", "/mutable/TeslaCam")
+BACKINGFILES = os.environ.get("TESLAUSB_BACKINGFILES", "/backingfiles")
+CLIP_CACHE = "/tmp/teslausb-clipstats.json"
+CLIP_CACHE_SECONDS = 120
+
+CLIP_FOLDERS = [
+    ("RecentClips", "Recent"),
+    ("SavedClips", "Saved"),
+    ("SentryClips", "Sentry"),
+    ("TeslaTrackMode", "Track mode"),
+    ("EncryptedClips/RecentClips", "Encrypted recent"),
+    ("EncryptedClips/SavedClips", "Encrypted saved"),
+    ("EncryptedClips/SentryClips", "Encrypted sentry"),
+]
+
+THROTTLE_FLAGS = {
+    0: "Under-voltage now",
+    1: "Frequency capped now",
+    2: "Throttled now",
+    3: "Temperature limit now",
+    16: "Under-voltage has occurred",
+    17: "Frequency capping has occurred",
+    18: "Throttling has occurred",
+    19: "Temperature limit has occurred",
+}
+
+
+def read(path, default=None):
+    try:
+        with open(path) as f:
+            return f.read()
+    except (OSError, UnicodeDecodeError):
+        return default
+
+
+def read_json(path):
+    text = read(path)
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
+def run(cmd):
+    try:
+        return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              universal_newlines=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+# --------------------------------------------------------------------------
+# archive
+
+SIZE_UNITS = {"": 1, "K": 1024, "M": 1024 ** 2, "G": 1024 ** 3, "T": 1024 ** 4}
+
+
+def parse_size(text):
+    """Parse rsync sizes like '1,234,567', '21.76M' or '1.2G' into bytes."""
+    match = re.fullmatch(r"([\d.,]+)([KMGT]?)B?", text.strip())
+    if not match:
+        return None
+    return int(float(match.group(1).replace(",", "")) * SIZE_UNITS[match.group(2)])
+
+
+PROGRESS_RE = re.compile(
+    r"^\s*(?P<bytes>[\d.,]+[KMGT]?)\s+(?P<pct>\d+)%\s+(?P<rate>[\d.,]+[KMGT]?B/s)"
+    r"\s+(?P<time>\d+:\d\d:\d\d)(?:\s+\(xfr#(?P<xfr>\d+),\s+(?:to|ir)-chk=(?P<left>\d+)/(?P<total>\d+)\))?")
+
+
+def rsync_progress(log_path=RSYNC_LOG):
+    """Latest rsync --info=progress2 line in the archive log, or None."""
+    try:
+        with open(log_path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - 65536))
+            tail = f.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+    for line in reversed(re.split(r"[\r\n]", tail)):
+        match = PROGRESS_RE.match(line)
+        if match:
+            return {
+                "bytes_this_run": parse_size(match.group("bytes")),
+                "percent": int(match.group("pct")),
+                "rate_now": parse_size(match.group("rate").replace("B/s", "")),
+                "files_done": int(match.group("xfr")) if match.group("xfr") else None,
+            }
+    return None
+
+
+def archive_info(now=None):
+    now = now or time.time()
+    status = read_json(STATUS_FILE) or {"state": "unknown"}
+    info = {"state": status.get("state", "unknown"), "since": status.get("since"),
+            "last": read_json(LAST_FILE)}
+    if info["state"] != "archiving":
+        return info
+
+    total = status.get("bytes_total") or 0
+    files_total = status.get("files_total") or 0
+    info.update({"files_total": files_total, "events_total": status.get("events_total"),
+                 "bytes_total": total})
+    # Ignore the rsync log left over from a previous run.
+    try:
+        fresh = os.path.getmtime(RSYNC_LOG) >= (status.get("since") or 0) - 1
+    except OSError:
+        fresh = False
+    progress = rsync_progress() if fresh else None
+    if not progress:
+        info.update({"percent": 0, "bytes_done": 0, "files_done": 0})
+        return info
+
+    percent = progress["percent"]
+    bytes_done = int(total * percent / 100) if total else progress["bytes_this_run"] or 0
+    elapsed = max(1, now - (status.get("since") or now))
+    rate = bytes_done / elapsed  # average since this run started; steadier than rsync's
+    remaining = max(0, total - bytes_done)
+    info.update({
+        "percent": percent,
+        "bytes_done": bytes_done,
+        "files_done": min(progress["files_done"] or 0, files_total) if files_total else progress["files_done"],
+        "rate": int(rate),
+        "rate_now": progress["rate_now"],
+        "elapsed": int(elapsed),
+        "eta_seconds": int(remaining / rate) if rate > 0 and remaining else (0 if not remaining else None),
+    })
+    return info
+
+
+# --------------------------------------------------------------------------
+# system
+
+def cpu_percent(interval=0.4):
+    def sample():
+        fields = [int(x) for x in read("/proc/stat", "cpu 0 0 0 0").split("\n")[0].split()[1:]]
+        idle = fields[3] + (fields[4] if len(fields) > 4 else 0)
+        return idle, sum(fields)
+    idle1, total1 = sample()
+    time.sleep(interval)
+    idle2, total2 = sample()
+    busy = (total2 - total1) - (idle2 - idle1)
+    return round(100.0 * busy / (total2 - total1), 1) if total2 > total1 else 0.0
+
+
+def meminfo():
+    values = {}
+    for line in (read("/proc/meminfo") or "").splitlines():
+        key, _, rest = line.partition(":")
+        parts = rest.split()
+        if parts:
+            values[key] = int(parts[0]) * 1024
+    total = values.get("MemTotal", 0)
+    available = values.get("MemAvailable", values.get("MemFree", 0))
+    return {"total": total, "used": total - available}
+
+
+def throttled():
+    out = run(["vcgencmd", "get_throttled"])
+    match = re.search(r"throttled=(0x[0-9a-fA-F]+)", out)
+    if not match:
+        return None
+    value = int(match.group(1), 16)
+    return {"raw": match.group(1),
+            "now": [msg for bit, msg in THROTTLE_FLAGS.items() if bit < 16 and value >> bit & 1],
+            "past": [msg for bit, msg in THROTTLE_FLAGS.items() if bit >= 16 and value >> bit & 1]}
+
+
+def system_info():
+    temp = read("/sys/class/thermal/thermal_zone0/temp")
+    load = (read("/proc/loadavg") or "0 0 0").split()[:3]
+    return {
+        "model": (read("/proc/device-tree/model") or "").strip("\x00\n "),
+        "hostname": socket.gethostname(),
+        "uptime": int(float((read("/proc/uptime") or "0").split()[0])),
+        "cpu_percent": cpu_percent(),
+        "cpu_count": os.cpu_count(),
+        "load": [float(x) for x in load],
+        "memory": meminfo(),
+        "temp_c": round(int(temp) / 1000.0, 1) if temp and temp.strip().isdigit() else None,
+        "throttled": throttled(),
+    }
+
+
+# --------------------------------------------------------------------------
+# storage and network
+
+def fs_usage(path):
+    try:
+        st = os.statvfs(path)
+    except OSError:
+        return None
+    total = st.f_blocks * st.f_frsize
+    return {"total": total, "used": total - st.f_bfree * st.f_frsize,
+            "free": st.f_bavail * st.f_frsize}
+
+
+def storage_info():
+    snapdir = os.path.join(BACKINGFILES, "snapshots")
+    snaps = []
+    try:
+        for name in sorted(os.listdir(snapdir)):
+            toc = os.path.join(snapdir, name, "snap.bin.toc")
+            if os.path.exists(toc):
+                snaps.append(os.path.getmtime(toc))
+    except OSError:
+        pass
+    cam = os.path.join(BACKINGFILES, "cam_disk.bin")
+    return {
+        "backingfiles": fs_usage(BACKINGFILES),
+        "cam_drive_size": os.path.getsize(cam) if os.path.exists(cam) else None,
+        "snapshots": {"count": len(snaps), "oldest": int(min(snaps)) if snaps else None,
+                      "newest": int(max(snaps)) if snaps else None},
+        "drives_connected": os.path.exists("/sys/kernel/config/usb_gadget/teslausb"),
+    }
+
+
+def network_info():
+    iface = None
+    try:
+        iface = next((n for n in sorted(os.listdir("/sys/class/net")) if n.startswith("wl")), None)
+    except OSError:
+        pass
+    if not iface:
+        return {}
+    info = {"interface": iface}
+    for line in run(["iw", "dev", iface, "link"]).splitlines():
+        line = line.strip()
+        if line.startswith("SSID:"):
+            info["ssid"] = line[5:].strip()
+        elif line.startswith("freq:"):
+            try:
+                info["freq_mhz"] = int(float(line[5:]))
+            except ValueError:
+                pass
+        elif line.startswith("signal:"):
+            match = re.search(r"-?\d+", line)
+            if match:
+                info["signal_dbm"] = int(match.group(0))
+    if "ssid" not in info:
+        ssid = run(["iwgetid", "-r", iface]).strip()
+        if ssid:
+            info["ssid"] = ssid
+    if "signal_dbm" not in info:
+        for line in (read("/proc/net/wireless") or "").splitlines():
+            if line.strip().startswith(iface + ":"):
+                try:
+                    info["signal_dbm"] = int(float(line.split()[3]))
+                except (IndexError, ValueError):
+                    pass
+    match = re.search(r"inet (\d+\.\d+\.\d+\.\d+)", run(["ip", "-4", "addr", "show", iface]))
+    if match:
+        info["ip"] = match.group(1)
+    return info
+
+
+# --------------------------------------------------------------------------
+# clips
+
+def clip_stats(root=CLIPS_ROOT, cache=CLIP_CACHE, max_age=CLIP_CACHE_SECONDS):
+    """Count and size of recordings per folder. Following the links mounts
+    snapshots, so the result is cached for a couple of minutes."""
+    cached = read_json(cache)
+    if cached and time.time() - cached.get("generated", 0) < max_age:
+        return cached
+    folders = []
+    for rel, label in CLIP_FOLDERS:
+        path = os.path.join(root, rel)
+        if not os.path.isdir(path):
+            continue
+        files = total = 0
+        events = set()
+        for dirpath, _, filenames in os.walk(path):
+            for name in filenames:
+                if not name.endswith(".mp4"):
+                    continue
+                try:
+                    total += os.stat(os.path.join(dirpath, name)).st_size
+                except OSError:
+                    continue  # dangling link to a released snapshot
+                files += 1
+                if "RecentClips" not in rel and dirpath != path:
+                    events.add(dirpath)
+        folders.append({"folder": rel, "label": label, "files": files,
+                        "events": len(events) if "RecentClips" not in rel else None,
+                        "bytes": total})
+    result = {"generated": int(time.time()), "folders": folders}
+    try:
+        with open(cache + ".new", "w") as f:
+            json.dump(result, f)
+        os.replace(cache + ".new", cache)
+    except OSError:
+        pass
+    return result
+
+
+def collect():
+    return {
+        "time": int(time.time()),
+        "archive": archive_info(),
+        "system": system_info(),
+        "storage": storage_info(),
+        "network": network_info(),
+        "clips": clip_stats(),
+    }
+
+
+def main(argv):
+    data = collect()
+    if argv[:1] == ["cgi"]:
+        sys.stdout.write("Status: 200 OK\r\nContent-Type: application/json\r\n"
+                         "Cache-Control: no-store\r\n\r\n")
+        sys.stdout.write(json.dumps(data))
+    else:
+        print(json.dumps(data, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

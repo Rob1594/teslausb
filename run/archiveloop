@@ -22,6 +22,19 @@ function log () {
   fi
 }
 
+# Machine-readable state for the web dashboard (read by /root/bin/teslausb-stats).
+# Usage: set_archive_state STATE [name=number ...]
+function set_archive_state () {
+  local json="{\"state\": \"$1\", \"since\": $(date +%s)"
+  shift
+  local kv
+  for kv in "$@"
+  do
+    json+=", \"${kv%%=*}\": ${kv#*=}"
+  done
+  echo "$json}" > /tmp/archive_status.json.new && mv /tmp/archive_status.json.new /tmp/archive_status.json || true
+}
+
 function log_errors_on_exit {
   log "archiveloop exited with code $1. Recent errors follow"
   journalctl -n 15 -u teslausb >> "$LOG_FILE"
@@ -125,6 +138,7 @@ function connect_usb_drives_to_host() {
 
 function wait_for_archive_to_be_reachable () {
   log "Waiting for archive to be reachable..."
+  set_archive_state away
   while true
   do
     if archive_is_reachable
@@ -228,6 +242,7 @@ function unmount_music_file () {
 
 function wait_for_archive_to_be_unreachable () {
   log "Waiting for archive to be unreachable..."
+  set_archive_state home_idle
   while true
     do
       if ! retry archive_is_reachable
@@ -539,6 +554,13 @@ function archive_teslacam_clips () {
   log "There are $event_count event folder(s) with $sentry_count file(s) and $trackmode_count track mode file(s) to move." \
       " $ignore_count short recording(s) will be skipped."
 
+  local bytes_total=0
+  if [[ "$total_count" -gt 0 ]]
+  then
+    bytes_total=$( (cd "$overlaymerged"; xargs -a "$sentrylist" -d '\n' stat -L -c %s 2> /dev/null || true) | awk '{s+=$1} END {printf "%d", s}')
+  fi
+  set_archive_state archiving files_total="$total_count" events_total="$event_count" bytes_total="${bytes_total:-0}"
+
   local archive_success=true
   if [[ "$total_count" -gt 0 ]]
   then
@@ -637,6 +659,8 @@ function archive_teslacam_clips () {
     local -r end_ts=$(date --utc --date "now" +%s)
     local -r delta=$((end_ts - start_ts))
     message+=" in $(convert_seconds_to_nice_time $delta)"
+    echo "{\"finished\": $end_ts, \"seconds\": $delta, \"files_total\": $total_count, \"files_archived\": $((sentry_archived + trackmode_archived)), \"bytes_total\": ${bytes_total:-0}, \"success\": $archive_success}" \
+      > /mutable/archive_last.json.new && mv /mutable/archive_last.json.new /mutable/archive_last.json || true
     /root/bin/send-push-message "$NOTIFICATION_TITLE:" "${message}" finish
 
     if [ -e /tmp/archive-error.log ]
@@ -681,6 +705,7 @@ function has_cam_disk () {
 
 function archive_clips () {
   log "Archiving..."
+  set_archive_state preparing
 
   if ! /root/bin/connect-archive.sh
   then
