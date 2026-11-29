@@ -120,3 +120,18 @@ def test_collect_runs_without_pi_hardware(ts):
     data = ts.collect()
     assert set(data) == {"time", "archive", "system", "storage", "network", "clips"}
     json.dumps(data)
+
+
+def test_archive_info_counts_bytes_already_archived(ts):
+    """After a reboot mid-archive rsync restarts its own percent at 0, but
+    files already on the archive should count as done."""
+    now = time.time()
+    gib = 1024 ** 3
+    (ts._tmp / "status.json").write_text(json.dumps(
+        {"state": "archiving", "since": int(now - 100), "files_total": 276,
+         "events_total": 6, "bytes_total": 9 * gib, "bytes_already": 5 * gib}))
+    (ts._tmp / "rsynclog").write_text("        1.00G  11%   10.0MB/s    0:13:00  \r")
+    info = ts.archive_info(now)
+    assert info["bytes_done"] == 6 * gib and info["percent"] == 66
+    # 1 GiB this run in 100 s; 3 GiB left -> 300 s
+    assert 295 <= info["eta_seconds"] <= 305

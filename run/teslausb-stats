@@ -152,10 +152,19 @@ def archive_info(now=None):
         info.update({"percent": 0, "bytes_done": 0, "files_done": 0})
         return info
 
-    percent = progress["percent"]
-    bytes_done = int(total * percent / 100) if total else progress["bytes_this_run"] or 0
+    already = status.get("bytes_already") or 0
+    this_run = progress["bytes_this_run"] or 0
+    if "bytes_already" in status and total:
+        # rsync's own percent ignores files that were already on the archive
+        # (e.g. after a reboot mid-archive), so count those as done.
+        bytes_done = min(total, already + this_run)
+        percent = int(100 * bytes_done / total)
+    else:
+        percent = progress["percent"]
+        bytes_done = int(total * percent / 100) if total else this_run
+        this_run = bytes_done
     elapsed = max(1, now - (status.get("since") or now))
-    rate = bytes_done / elapsed  # average since this run started; steadier than rsync's
+    rate = this_run / elapsed  # average for this run; steadier than rsync's
     remaining = max(0, total - bytes_done)
     info.update({
         "percent": percent,
