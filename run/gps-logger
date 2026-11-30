@@ -368,20 +368,31 @@ def open_gps():
         port.close()
         port = serial.Serial(DEVICE, 115200, timeout=0.2)
         if not talking(port):
-            raise IOError("GPS stopped talking after switching to 115200 baud")
+            # The module didn't take the command. Usually that means the
+            # Pi's TX line (header pin 8) isn't reaching it; we can still
+            # listen at 9600 baud, at the module's default 1 update/second.
+            port.close()
+            port = serial.Serial(DEVICE, 9600, timeout=0.2)
+            if not talking(port):
+                raise IOError("GPS stopped talking after the baud change")
+            return port, 1
     # RMC + GGA only, then the update rate
     port.write(pmtk("PMTK314,0,1,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0").encode())
     time.sleep(0.1)
     port.write(pmtk("PMTK220,%d" % int(1000 / RATE_HZ)).encode())
     port.flush()
-    return port
+    return port, RATE_HZ
 
 
 def run():
     if os.path.isdir(LOG_DIR):
         finish_leftovers(LOG_DIR)
-    port = open_gps()
-    log("GPS open on %s at 115200 baud, %d Hz" % (DEVICE, RATE_HZ))
+    port, rate_hz = open_gps()
+    if rate_hz == RATE_HZ:
+        log("GPS open on %s at 115200 baud, %d Hz" % (DEVICE, rate_hz))
+    else:
+        log("GPS won't accept commands (check the TX pin, header pin 8); "
+            "logging at 9600 baud, %d Hz" % rate_hz)
     drive = DriveLog(LOG_DIR)
     runs = RunDetector()
     gga = {}
@@ -445,7 +456,7 @@ def run():
                 write_json(STATUS_FILE, {
                     "time": int(now), "fix": fix_state["fix"],
                     "sats": fix_state["sats"], "hdop": fix_state["hdop"],
-                    "mph": fix_state["mph"], "rate_hz": RATE_HZ,
+                    "mph": fix_state["mph"], "rate_hz": rate_hz,
                     "logging": drive.active,
                     "drive": os.path.basename(drive.path) if drive.path else None,
                     "last_run": last_run,
