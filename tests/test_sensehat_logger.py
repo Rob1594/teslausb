@@ -16,7 +16,7 @@ SCRIPT = os.path.join(HERE, "..", "run", "sensehat-logger")
 
 @pytest.fixture
 def sh(tmp_path, monkeypatch):
-    for var, name in [("SENSE_LOG_DIR", "GPSLogs"), ("SENSE_STATUS_FILE", "status.json"),
+    for var, name in [("SENSE_LOG_DIR", "GPSLogs"), ("SENSE_STATUS_FILE", "status.json"), ("SENSE_LIVE_FILE", "live.json"),
                       ("SENSE_CALIB_FILE", "calib.json"), ("SENSE_ENV_FILE", "env.json"),
                       ("SENSE_LAST_DRIVE_FILE", "last_drive.json"),
                       ("SENSE_RUN_PEAKS_FILE", "run_peaks.json"),
@@ -261,3 +261,31 @@ def test_joystick_marks_and_modes(sh):
     assert settings == {"mode": "run", "brightness": 3}
     # the press flashes the display
     assert logger.render(100.2)[0][0] != (0, 0, 0)
+
+
+def test_gball_target_visible_and_amber_before_calibration(sh):
+    px = sh.draw_gball(None, None, 4)
+    assert px[3][3][2] >= 2 and px[4][4][2] >= 2          # centre square, dimmest level
+    px = sh.draw_gball(0.0, 0.5, 31, calibrated=False)
+    lit = [px[r][c] for r in range(8) for c in range(8) if px[r][c][0] > 0]
+    assert lit and lit[0][0] > lit[0][1] > 0                  # amber, not green
+
+
+def test_live_file_before_and_after_learning(sh):
+    logger = sh.Logger(FakeHat())
+    t = 1796000000.0
+    for i in range(30):
+        logger.on_averaged(car_to_sensor(0, 0), (0.1, 0.1, 0.1), t + i / 24.0)
+    logger.on_averaged(car_to_sensor(0.3, 0.0), (0.1, 0.1, 0.1), t + 2)
+    logger.write_live(t + 2)
+    live = json.load(open(str(sh._tmp / "live.json")))
+    assert live["has_gravity"] and live["lon_g"] is None
+    assert live["tilt_xy"] is not None and abs(live["total_g"] - math.sqrt(1 + 0.09)) < 0.01
+    assert "pitch_deg" in live and "heading_deg" not in live
+    for _ in range(120):
+        logger.orient.learn(car_to_sensor(0.35, 0.0), +1)
+    logger.mag = (20.0, -5.0, 40.0)
+    logger.on_averaged(car_to_sensor(0.3, 0.0), (0.1, 0.1, 0.1), t + 3)
+    logger.write_live(t + 3)
+    live = json.load(open(str(sh._tmp / "live.json")))
+    assert live["lon_g"] == pytest.approx(0.3, abs=0.01) and 0 <= live["heading_deg"] < 360

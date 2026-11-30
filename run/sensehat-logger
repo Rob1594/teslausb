@@ -20,6 +20,7 @@ kernel drivers.
 Usage:
   sensehat-logger run       run (used by sensehat-logger.service)
   sensehat-logger status    print the current status JSON
+  sensehat-logger live      print live readings in the terminal (Ctrl-C to stop)
   sensehat-logger test      read every sensor once and light the LEDs
 
 Python 3.5+.
@@ -36,6 +37,7 @@ import time
 
 LOG_DIR = os.environ.get("SENSE_LOG_DIR", "/mutable/GPSLogs")
 STATUS_FILE = os.environ.get("SENSE_STATUS_FILE", "/tmp/sense_status.json")
+LIVE_FILE = os.environ.get("SENSE_LIVE_FILE", "/tmp/sense_live.json")
 CALIB_FILE = os.environ.get("SENSE_CALIB_FILE", "/mutable/sense_calibration.json")
 ENV_FILE = os.environ.get("SENSE_ENV_FILE", "/mutable/cabin_env.json")
 LAST_DRIVE_FILE = os.environ.get("SENSE_LAST_DRIVE_FILE", "/mutable/sense_last_drive.json")
@@ -47,12 +49,14 @@ LED_ROTATION = int(os.environ.get("SENSE_LED_ROTATION", "0"))
 
 I2C_BUS = 1
 ADDR_IMU = 0x6a      # LSM9DS1 accelerometer + gyroscope
+ADDR_MAG = 0x1c      # LSM9DS1 magnetometer
 ADDR_LED = 0x46      # Sense HAT LED matrix / joystick controller
 ADDR_PRESSURE = 0x5c  # LPS25H
 ADDR_HUMIDITY = 0x5f  # HTS221
 
 ACCEL_G_PER_LSB = 0.000122    # +-4 g range
 GYRO_DPS_PER_LSB = 0.00875    # 245 dps range
+MAG_UT_PER_LSB = 0.014        # +-4 gauss range, in microtesla
 AVERAGE_SAMPLES = 5           # 119 Hz -> ~24 Hz output
 
 STILL_ACCEL_STD = 0.02        # g, over STILL_WINDOW samples
@@ -193,21 +197,21 @@ class Orientation(object):
 
 class StillDetector(object):
     def __init__(self, window=STILL_WINDOW):
-        self.mags = collections.deque(maxlen=window)
         self.vecs = collections.deque(maxlen=window)
         self.gyro = collections.deque(maxlen=window)
 
     def feed(self, accel, gyro):
-        self.mags.append(norm(accel))
         self.vecs.append(accel)
         self.gyro.append(max(abs(g) for g in gyro))
 
     @property
     def still(self):
-        if len(self.mags) < self.mags.maxlen:
+        # Spread of the whole vector, not just its length: a sideways push
+        # hardly changes the length of the gravity vector.
+        if len(self.vecs) < self.vecs.maxlen:
             return False
-        mean = sum(self.mags) / len(self.mags)
-        var = sum((m - mean) ** 2 for m in self.mags) / len(self.mags)
+        mean = self.mean_accel()
+        var = sum(dot(sub(v, mean), sub(v, mean)) for v in self.vecs) / len(self.vecs)
         return math.sqrt(var) < STILL_ACCEL_STD and max(self.gyro) < STILL_GYRO_DPS
 
     def mean_accel(self):
@@ -297,19 +301,24 @@ def color(level, rgb):
     return tuple(int(round(c * level / 31.0)) for c in rgb)
 
 
-def draw_gball(lon, lat, level):
+def draw_gball(lon, lat, level, calibrated=True):
     """Ball shows the force you feel: pushed back when accelerating,
-    forward when braking, outward in a turn. 1 g = 4 pixels."""
+    forward when braking, outward in a turn. 1 g = 4 pixels. A small blue
+    square marks the centre. Before the mount is learned the ball is amber
+    and just follows tilt and bumps."""
     px = blank()
-    dim = max(1, level // 4)
-    for i in (3, 4):
-        px[i][3] = px[i][4] = px[3][i] = px[4][i] = (0, 0, dim)
+    dim = max(2, level // 4)
+    for r, c in ((3, 3), (3, 4), (4, 3), (4, 4)):
+        px[r][c] = (0, 0, dim)
     if lon is None:
         return px
     x = 3.5 - lat * 4.0
     y = 3.5 + lon * 4.0
     g = math.sqrt(lon * lon + lat * lat)
-    rgb = (0, 31, 0) if g < 0.3 else ((31, 24, 0) if g < 0.6 else (31, 0, 0))
+    if not calibrated:
+        rgb = (31, 14, 0)
+    else:
+        rgb = (0, 31, 0) if g < 0.3 else ((31, 24, 0) if g < 0.6 else (31, 0, 0))
     col = int(round(max(0.0, min(7.0, x))))
     row = int(round(max(0.0, min(7.0, y))))
     px[row][col] = color(level, rgb)
@@ -433,6 +442,22 @@ class SenseHat(object):
         return (tuple(v * ACCEL_G_PER_LSB for v in a),
                 tuple(v * GYRO_DPS_PER_LSB for v in g))
 
+    def init_mag(self):
+        try:
+            if self.bus.read_byte_data(ADDR_MAG, 0x0F) != 0x3D:
+                return False
+            self.bus.write_byte_data(ADDR_MAG, 0x20, 0x70)  # high-perf XY, 10 Hz
+            self.bus.write_byte_data(ADDR_MAG, 0x21, 0x00)  # +-4 gauss
+            self.bus.write_byte_data(ADDR_MAG, 0x22, 0x00)  # continuous
+            self.bus.write_byte_data(ADDR_MAG, 0x23, 0x08)  # high-perf Z
+            return True
+        except (IOError, OSError):
+            return False
+
+    def magnetometer(self):
+        m = struct.unpack("<hhh", bytes(self.bus.read_i2c_block_data(ADDR_MAG, 0x28 | 0x80, 6)))
+        return tuple(v * MAG_UT_PER_LSB for v in m)
+
     def init_env(self):
         self.bus.write_byte_data(ADDR_PRESSURE, 0x20, 0x90)   # LPS25H on, 1 Hz
         self.bus.write_byte_data(ADDR_HUMIDITY, 0x20, 0x81)   # HTS221 on, 1 Hz
@@ -493,6 +518,10 @@ class Logger(object):
         self.env_history = read_json(ENV_FILE, [])
         self.last_env_hist = self.env_history[-1][0] if self.env_history else 0
         self.live = (None, None)
+        self.display = (None, None)
+        self.last_raw = None        # (accel, gyro) averaged
+        self.mag = None
+        self.has_mag = False
         self.joy_prev = 0
         self.launch_watch = None   # no-GPS forward learning window
 
@@ -507,6 +536,15 @@ class Logger(object):
         g = tuple(sum(s[1][i] for s in self.avg) / n for i in range(3))
         self.avg = []
         self.on_averaged(a, g, now)
+
+    def tilt_xy(self, a):
+        """Before forward is known: horizontal g on two fixed axes, so the
+        display still moves with tilt and bumps."""
+        up = self.orient.up or (0.0, 0.0, 1.0)
+        e1 = unit(sub((1.0, 0.0, 0.0), scale(up, up[0]))) or \
+            unit(sub((0.0, 1.0, 0.0), scale(up, up[1])))
+        e2 = cross(up, e1)
+        return dot(a, e1), dot(a, e2)
 
     def yaw_dps(self, gyro):
         if self.orient.up is None:
@@ -530,6 +568,8 @@ class Logger(object):
         self.learn_forward(a, g, now)
         lon, lat, vert = self.orient.car(a)
         self.live = (lon, lat)
+        self.last_raw = (a, g, vert)
+        self.display = (lon, lat) if lon is not None else self.tilt_xy(a)
         self.lon_history.append((now, lon))
         mark = ""
         if self.mark_pending:
@@ -726,7 +766,8 @@ class Logger(object):
                 t = (run.get("times") or {}).get("0-30")
             return draw_number(t, level, (0, 31, 31))
         if mode == "gball":
-            return draw_gball(self.live[0], self.live[1], level)
+            return draw_gball(self.display[0], self.display[1], level,
+                              self.orient.fwd is not None)
         if mode == "status":
             gps = None
             if self.gps and self.gps.get("present") is not False:
@@ -766,6 +807,38 @@ class Logger(object):
             "brightness": self.settings.get("brightness"),
         })
 
+    def write_live(self, now):
+        """10 times a second, for the live sensors page."""
+        out = {"time": round(now, 2), "calibrated": self.orient.calibrated,
+               "learning": round(min(1.0, self.orient.evidence / FORWARD_LEARN_TARGET), 2),
+               "has_gravity": self.orient.up is not None,
+               "still": self.still_since is not None, "logging": self.drive is not None,
+               "env": self.env, "mode": self.settings.get("mode"),
+               "brightness": self.settings.get("brightness"),
+               "joystick": sorted(joystick_keys(self.joy_prev, LED_ROTATION))}
+        if self.last_raw:
+            a, g, vert = self.last_raw
+            lon, lat = self.live
+            out["accel_g"] = [round(v, 3) for v in a]
+            out["gyro_dps"] = [round(v, 1) for v in g]
+            out["total_g"] = round(norm(a), 3)
+            out["roll_deg"] = round(math.degrees(math.atan2(a[1], a[2])), 1)
+            out["pitch_deg"] = round(math.degrees(math.atan2(-a[0], math.sqrt(a[1] ** 2 + a[2] ** 2))), 1)
+            out["lon_g"] = None if lon is None else round(lon, 3)
+            out["lat_g"] = None if lat is None else round(lat, 3)
+            out["vert_g"] = None if vert is None else round(vert, 3)
+            out["yaw_dps"] = round(self.yaw_dps(g), 1)
+            out["tilt_xy"] = [round(v, 3) for v in self.display] if self.display[0] is not None else None
+        if self.mag:
+            m = self.mag
+            out["mag_ut"] = [round(v, 1) for v in m]
+            out["mag_total_ut"] = round(norm(m), 1)
+            # rough heading in the learned car frame (uncalibrated, no tilt fix)
+            if self.orient.up and self.orient.fwd:
+                left = cross(self.orient.up, self.orient.fwd)
+                out["heading_deg"] = round((math.degrees(math.atan2(-dot(m, left), dot(m, self.orient.fwd)))) % 360, 0)
+        write_json(LIVE_FILE, out)
+
     def save_calibration(self):
         write_json(CALIB_FILE, self.orient.to_dict())
 
@@ -774,8 +847,9 @@ class Logger(object):
     def run(self):
         self.hat.init_imu()
         self.hat.init_env()
+        self.has_mag = self.hat.init_mag()
         log("Sense HAT ready (calibrated: %s)" % self.orient.calibrated)
-        t_disp = t_gps = t_status = t_env = t_cal = 0.0
+        t_disp = t_gps = t_status = t_env = t_cal = t_live = 0.0
         errors = collections.deque(maxlen=50)
         try:
             while True:
@@ -804,6 +878,14 @@ class Logger(object):
                     except (IOError, OSError):
                         pass
                     t_disp = now
+                if now - t_live >= 0.1:
+                    if self.has_mag:
+                        try:
+                            self.mag = self.hat.magnetometer()
+                        except (IOError, OSError):
+                            pass
+                    self.write_live(now)
+                    t_live = now
                 if now - t_status >= 1.0:
                     if self.drive:
                         self.drive["handle"].flush()
@@ -848,6 +930,28 @@ def self_test():
     hat.show(blank())
 
 
+def watch_live():
+    fmt = lambda v, f="%+.2f": "  --  " if v is None else f % v
+    try:
+        while True:
+            d = read_json(LIVE_FILE, {})
+            if not d or time.time() - d.get("time", 0) > 3:
+                line = "sensehat-logger isn't running"
+            else:
+                e = d.get("env") or {}
+                line = ("accel %s  brake/accel %s g  corner %s g  yaw %s dps  tilt %s/%s deg  "
+                        "%s C  %s %%  %s hPa" % (
+                            "/".join("%+.2f" % v for v in d.get("accel_g", [0, 0, 0])),
+                            fmt(d.get("lon_g")), fmt(d.get("lat_g")), fmt(d.get("yaw_dps"), "%+.0f"),
+                            fmt(d.get("pitch_deg"), "%+.0f"), fmt(d.get("roll_deg"), "%+.0f"),
+                            e.get("temp_c", "--"), e.get("humidity", "--"), e.get("pressure_hpa", "--")))
+            sys.stdout.write("\r" + line + " " * 4)
+            sys.stdout.flush()
+            time.sleep(0.2)
+    except KeyboardInterrupt:
+        sys.stdout.write("\n")
+
+
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else "status"
     if cmd == "run":
@@ -856,6 +960,8 @@ def main(argv):
         print(json.dumps(read_json(STATUS_FILE, {"running": False}), indent=1))
     elif cmd == "test":
         self_test()
+    elif cmd == "live":
+        watch_live()
     else:
         sys.stderr.write(__doc__)
         return 2

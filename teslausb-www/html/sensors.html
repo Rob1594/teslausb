@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TeslaUSB · Live sensors</title>
+<style>
+:root {
+  --bg: #f4f5f7; --surface: #ffffff; --text: #16181d; --muted: #6b7280;
+  --border: #e5e7eb; --accent: #e31937; --ok: #16a34a; --warn: #d97706; --bad: #dc2626;
+  --radius: 12px;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-size: 14px;
+}
+header {
+  display: flex; align-items: center; gap: 12px; padding: 12px 18px;
+  background: var(--surface); border-bottom: 1px solid var(--border);
+}
+header a { color: var(--muted); text-decoration: none; }
+header h1 { font-size: 16px; margin: 0; flex: 1; }
+.badge { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: #eef2ff; color: #3730a3; }
+.badge.ok { background: #dcfce7; color: #166534; }
+.badge.warn { background: #fef3c7; color: #92400e; }
+.badge.bad { background: #fee2e2; color: #991b1b; }
+main {
+  max-width: 1100px; margin: 0 auto; padding: 16px;
+  display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+}
+.card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 16px 18px; min-width: 0;
+}
+.card h2 { font-size: 14px; margin: 0 0 10px; }
+.big { font-size: 30px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.unit { font-size: 14px; color: var(--muted); font-weight: 400; margin-left: 3px; }
+.row { display: flex; justify-content: space-between; padding: 6px 0; border-top: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+.row:first-of-type { border-top: 0; }
+.row .k { color: var(--muted); }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 8px; }
+.label { color: var(--muted); font-size: 12px; }
+.axis { display: grid; grid-template-columns: 28px 1fr 64px; align-items: center; gap: 8px; margin: 6px 0; font-variant-numeric: tabular-nums; }
+.track { position: relative; height: 10px; background: #f0f1f3; border-radius: 5px; overflow: hidden; }
+.track .mid { position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: var(--border); }
+.track .fill { position: absolute; top: 0; bottom: 0; background: var(--accent); }
+.v { text-align: right; }
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+svg text { font-family: inherit; }
+.keys span { display: inline-block; padding: 2px 8px; margin: 2px; border: 1px solid var(--border); border-radius: 6px; color: var(--muted); }
+.keys span.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <a href="index.html" aria-label="Back to TeslaUSB">← TeslaUSB</a>
+  <h1>Live sensors</h1>
+  <span class="badge" id="state">Connecting…</span>
+</header>
+<main>
+  <section class="card">
+    <h2>g-force</h2>
+    <div class="pair">
+      <div><div class="label">Accel / brake</div><div class="big" id="lon">–</div></div>
+      <div><div class="label">Cornering</div><div class="big" id="lat">–</div></div>
+    </div>
+    <div id="ball"></div>
+    <div class="muted small" id="calib"></div>
+  </section>
+
+  <section class="card">
+    <h2>Accelerometer <span class="muted small">(sensor axes)</span></h2>
+    <div id="accel"></div>
+    <div class="row"><span class="k">Total</span><span id="total">–</span></div>
+    <div class="row"><span class="k">Pitch / roll</span><span id="tilt">–</span></div>
+    <div class="row"><span class="k">Vertical (bumps)</span><span id="vert">–</span></div>
+    <h2 style="margin-top:14px">Gyroscope</h2>
+    <div id="gyro"></div>
+    <div class="row"><span class="k">Yaw rate (turning)</span><span id="yaw">–</span></div>
+  </section>
+
+  <section class="card">
+    <h2>Cabin <span class="muted small">(at the Pi)</span></h2>
+    <div class="pair">
+      <div><div class="label">Temperature</div><div class="big" id="temp">–</div></div>
+      <div><div class="label">Humidity</div><div class="big" id="hum">–</div></div>
+    </div>
+    <div class="row"><span class="k">Pressure</span><span id="press">–</span></div>
+    <div class="row"><span class="k">Pressure sensor temp</span><span id="tlps">–</span></div>
+    <div class="row"><span class="k">Pi CPU</span><span id="cpu">–</span></div>
+    <div class="muted small" style="margin-top:6px">Updated every 10 seconds. The HAT sits on the Pi, so it reads warmer than the cabin.</div>
+    <h2 style="margin-top:14px">Compass <span class="muted small">(uncalibrated)</span></h2>
+    <div class="row"><span class="k">Field</span><span id="mag">–</span></div>
+    <div class="row"><span class="k">Strength</span><span id="magt">–</span></div>
+    <div class="row"><span class="k">Rough heading</span><span id="head">–</span></div>
+  </section>
+
+  <section class="card">
+    <h2>Controls</h2>
+    <div class="row"><span class="k">LED display</span><span id="mode">–</span></div>
+    <div class="row"><span class="k">Brightness</span><span id="bright">–</span></div>
+    <div class="row"><span class="k">Recording a drive</span><span id="logging">–</span></div>
+    <div class="row"><span class="k">Car still</span><span id="still">–</span></div>
+    <div class="label" style="margin-top:8px">Joystick</div>
+    <div class="keys" id="keys"></div>
+    <div class="muted small" style="margin-top:8px">Press = mark this moment · left/right = display · up/down = brightness</div>
+  </section>
+</main>
+<script>
+function $(id) { return document.getElementById(id); }
+function num(v, d) { return typeof v === "number" ? v.toFixed(d) : "–"; }
+function sgn(v, d) { return typeof v === "number" ? (v >= 0 ? "+" : "") + v.toFixed(d) : "–"; }
+
+function axisRows(id, vals, range, unit, d) {
+  const names = ["X", "Y", "Z"];
+  let html = "";
+  for (let i = 0; i < 3; i++) {
+    const v = vals ? vals[i] : null;
+    let fill = "";
+    if (typeof v === "number") {
+      const pct = Math.max(-1, Math.min(1, v / range)) * 50;
+      fill = '<div class="fill" style="left:' + (pct < 0 ? 50 + pct : 50) + '%;width:' + Math.abs(pct) + '%"></div>';
+    }
+    html += '<div class="axis"><span class="muted">' + names[i] + '</span><div class="track"><div class="mid"></div>' + fill +
+            '</div><span class="v">' + sgn(v, d) + ' ' + unit + '</span></div>';
+  }
+  $(id).innerHTML = html;
+}
+
+const trail = [];
+function ball(x, y, calibrated) {
+  // x: lateral (left +), y: longitudinal (accel +). Plot the force you feel.
+  const W = 240, c = W / 2, k = (W / 2 - 10) / 1.2;
+  if (typeof x === "number") { trail.push([x, y]); if (trail.length > 40) trail.shift(); }
+  let svg = '<svg viewBox="0 0 ' + W + ' ' + W + '" width="100%" style="max-width:260px;display:block;margin:6px auto">';
+  [0.5, 1.0].forEach(function(r) {
+    svg += '<circle cx="' + c + '" cy="' + c + '" r="' + (r * k) + '" fill="none" stroke="var(--border)" stroke-dasharray="3 3"/>' +
+           '<text x="' + (c + 3) + '" y="' + (c - r * k + 11) + '" font-size="9" fill="var(--muted)">' + r + ' g</text>';
+  });
+  svg += '<line x1="10" y1="' + c + '" x2="' + (W - 10) + '" y2="' + c + '" stroke="var(--border)"/>' +
+         '<line x1="' + c + '" y1="10" x2="' + c + '" y2="' + (W - 10) + '" stroke="var(--border)"/>';
+  if (calibrated) {
+    svg += '<text x="' + c + '" y="20" font-size="9" fill="var(--muted)" text-anchor="middle">brake</text>' +
+           '<text x="' + c + '" y="' + (W - 12) + '" font-size="9" fill="var(--muted)" text-anchor="middle">accel</text>';
+  }
+  trail.forEach(function(p, i) {
+    svg += '<circle cx="' + (c - p[0] * k).toFixed(1) + '" cy="' + (c + p[1] * k).toFixed(1) + '" r="2" fill="var(--accent)" fill-opacity="' + (0.05 + 0.4 * i / trail.length).toFixed(2) + '"/>';
+  });
+  if (typeof x === "number") {
+    svg += '<circle cx="' + (c - x * k).toFixed(1) + '" cy="' + (c + y * k).toFixed(1) + '" r="7" fill="' + (calibrated ? "var(--ok)" : "var(--warn)") + '"/>';
+  }
+  $("ball").innerHTML = svg + '</svg>';
+}
+
+function render(d) {
+  const st = $("state");
+  if (!d || d.running === false || !d.time || Date.now() / 1000 - d.time > 3) {
+    st.textContent = "Sense HAT logger not running"; st.className = "badge bad"; return;
+  }
+  st.textContent = "Live"; st.className = "badge ok";
+
+  $("lon").innerHTML = typeof d.lon_g === "number" ? sgn(d.lon_g, 2) + '<span class="unit">g</span>' : "–";
+  $("lat").innerHTML = typeof d.lat_g === "number" ? Math.abs(d.lat_g).toFixed(2) + '<span class="unit">g ' +
+    (Math.abs(d.lat_g) < 0.05 ? "" : (d.lat_g > 0 ? "left" : "right")) + '</span>' : "–";
+  const xy = d.lat_g !== null && d.lat_g !== undefined ? [d.lat_g, d.lon_g] : (d.tilt_xy ? [d.tilt_xy[1], d.tilt_xy[0]] : [null, null]);
+  ball(xy[0], xy[1], d.lon_g !== null && d.lon_g !== undefined);
+  $("calib").textContent = d.calibrated ? "Mount learned: the axes above are the car's." :
+    (d.has_gravity ? "Learning which way is forward (" + Math.round((d.learning || 0) * 100) + "%). Until then the dot just follows tilt and bumps."
+                   : "Waiting for the Pi to sit still to find which way is down.");
+
+  axisRows("accel", d.accel_g, 1.5, "g", 3);
+  axisRows("gyro", d.gyro_dps, 90, "°/s", 1);
+  $("total").textContent = num(d.total_g, 3) + " g";
+  $("tilt").textContent = sgn(d.pitch_deg, 0) + "° / " + sgn(d.roll_deg, 0) + "°";
+  $("vert").textContent = typeof d.vert_g === "number" ? sgn(d.vert_g, 2) + " g" : "–";
+  $("yaw").textContent = sgn(d.yaw_dps, 1) + " °/s";
+
+  const e = d.env || {};
+  const f = function(c) { return typeof c === "number" ? c.toFixed(1) + " °C · " + (c * 9 / 5 + 32).toFixed(0) + " °F" : "–"; };
+  $("temp").innerHTML = typeof e.temp_c === "number" ? e.temp_c.toFixed(1) + '<span class="unit">°C</span>' : "–";
+  $("hum").innerHTML = typeof e.humidity === "number" ? e.humidity.toFixed(0) + '<span class="unit">%</span>' : "–";
+  $("press").textContent = typeof e.pressure_hpa === "number" ? e.pressure_hpa.toFixed(1) + " hPa · " + (e.pressure_hpa * 0.02953).toFixed(2) + " inHg" : "–";
+  $("tlps").textContent = f(e.temp_lps_c);
+  $("cpu").textContent = f(e.cpu_c);
+
+  $("mag").textContent = d.mag_ut ? d.mag_ut.map(function(v) { return sgn(v, 1); }).join(" / ") + " µT" : "–";
+  $("magt").textContent = typeof d.mag_total_ut === "number" ? d.mag_total_ut.toFixed(1) + " µT" : "–";
+  $("head").textContent = typeof d.heading_deg === "number" ? d.heading_deg.toFixed(0) + "°" : "needs the mount learned first";
+
+  const modes = {gball: "g-ball", run: "Last launch time", status: "Status icons", off: "Off"};
+  $("mode").textContent = modes[d.mode] || d.mode || "–";
+  $("bright").textContent = typeof d.brightness === "number" ? (d.brightness + 1) + " of 6" : "–";
+  $("logging").textContent = d.logging ? "Yes" : "No";
+  $("still").textContent = d.still ? "Yes" : "No";
+  const held = d.joystick || [];
+  $("keys").innerHTML = ["up", "down", "left", "right", "press"].map(function(k) {
+    return '<span class="' + (held.indexOf(k) >= 0 ? "on" : "") + '">' + k + '</span>';
+  }).join("");
+}
+
+let busy = false;
+function tick() {
+  if (busy || document.hidden) return;
+  busy = true;
+  fetch("cgi-bin/sensors.sh", {cache: "no-store"})
+    .then(function(r) { return r.json(); })
+    .then(render)
+    .catch(function() { const st = $("state"); st.textContent = "Can't reach TeslaUSB"; st.className = "badge bad"; })
+    .finally(function() { busy = false; });
+}
+setInterval(tick, 150);
+tick();
+</script>
+</body>
+</html>
