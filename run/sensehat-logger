@@ -312,8 +312,8 @@ def draw_gball(lon, lat, level, calibrated=True):
         px[r][c] = (0, 0, dim)
     if lon is None:
         return px
-    x = 3.5 - lat * 4.0
-    y = 3.5 + lon * 4.0
+    x = 3.5 + lat * 4.0        # left turn (lat +) pushes you right
+    y = 3.5 + lon * 4.0        # accelerating (lon +) pushes you back/down
     g = math.sqrt(lon * lon + lat * lat)
     if not calibrated:
         rgb = (31, 14, 0)

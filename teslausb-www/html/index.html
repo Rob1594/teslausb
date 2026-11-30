@@ -3701,11 +3701,11 @@ function ggSvg(points, live) {
          '<text x="' + c + '" y="18" font-size="9" fill="var(--muted)" text-anchor="middle">brake</text>' +
          '<text x="' + c + '" y="' + (W - 10) + '" font-size="9" fill="var(--muted)" text-anchor="middle">accel</text>';
   (points || []).forEach(function(p) {
-    const x = c - p[1] * k, y = c + p[0] * k;
+    const x = c + p[1] * k, y = c + p[0] * k;
     svg += '<circle cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="1.6" fill="var(--accent)" fill-opacity="0.35"/>';
   });
   if (live && typeof live[0] === "number") {
-    svg += '<circle cx="' + (c - live[1] * k).toFixed(1) + '" cy="' + (c + live[0] * k).toFixed(1) + '" r="5" fill="#16a34a"/>';
+    svg += '<circle cx="' + (c + live[1] * k).toFixed(1) + '" cy="' + (c + live[0] * k).toFixed(1) + '" r="5" fill="#16a34a"/>';
   }
   return svg + '</svg>';
 }

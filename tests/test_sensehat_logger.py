@@ -154,8 +154,8 @@ def test_gball_moves_with_felt_force(sh):
     assert ball(0.0, 0.0) in [(4, 4), (3, 3), (4, 3), (3, 4)]
     assert ball(0.5, 0.0)[0] == 6      # accelerating: pushed back (down)
     assert ball(-0.5, 0.0)[0] == 2     # braking: thrown forward (up)
-    assert ball(0.0, 0.5)[1] == 2      # left turn: pushed right... shown left of center
-    assert ball(0.0, -0.5)[1] == 6
+    assert ball(0.0, 0.5)[1] == 6      # left turn: you're pushed right
+    assert ball(0.0, -0.5)[1] == 2     # right turn: pushed left
 
 
 def test_joystick_mapping(sh):

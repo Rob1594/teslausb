@@ -132,7 +132,8 @@ function axisRows(id, vals, range, unit, d) {
 
 const trail = [];
 function ball(x, y, calibrated) {
-  // x: lateral (left +), y: longitudinal (accel +). Plot the force you feel.
+  // x: lateral (left +), y: longitudinal (accel +). Plot the force you feel:
+  // a left turn pushes you right, accelerating pushes you back (down).
   const W = 240, c = W / 2, k = (W / 2 - 10) / 1.2;
   if (typeof x === "number") { trail.push([x, y]); if (trail.length > 40) trail.shift(); }
   let svg = '<svg viewBox="0 0 ' + W + ' ' + W + '" width="100%" style="max-width:260px;display:block;margin:6px auto">';
@@ -147,10 +148,10 @@ function ball(x, y, calibrated) {
            '<text x="' + c + '" y="' + (W - 12) + '" font-size="9" fill="var(--muted)" text-anchor="middle">accel</text>';
   }
   trail.forEach(function(p, i) {
-    svg += '<circle cx="' + (c - p[0] * k).toFixed(1) + '" cy="' + (c + p[1] * k).toFixed(1) + '" r="2" fill="var(--accent)" fill-opacity="' + (0.05 + 0.4 * i / trail.length).toFixed(2) + '"/>';
+    svg += '<circle cx="' + (c + p[0] * k).toFixed(1) + '" cy="' + (c + p[1] * k).toFixed(1) + '" r="2" fill="var(--accent)" fill-opacity="' + (0.05 + 0.4 * i / trail.length).toFixed(2) + '"/>';
   });
   if (typeof x === "number") {
-    svg += '<circle cx="' + (c - x * k).toFixed(1) + '" cy="' + (c + y * k).toFixed(1) + '" r="7" fill="' + (calibrated ? "var(--ok)" : "var(--warn)") + '"/>';
+    svg += '<circle cx="' + (c + x * k).toFixed(1) + '" cy="' + (c + y * k).toFixed(1) + '" r="7" fill="' + (calibrated ? "var(--ok)" : "var(--warn)") + '"/>';
   }
   $("ball").innerHTML = svg + '</svg>';
 }
