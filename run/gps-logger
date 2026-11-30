@@ -341,17 +341,24 @@ def open_gps():
     import serial  # python3-serial; imported here so tests don't need it
 
     def talking(port):
+        # Read raw chunks: at the wrong baud rate the bytes are noise with no
+        # newlines, and readline() would never return.
         port.reset_input_buffer()
         deadline = time.time() + 3
+        buf = b""
         while time.time() < deadline:
-            if parse_sentence(port.readline().decode("ascii", "replace")):
-                return True
+            buf += port.read(256)
+            lines = buf.split(b"\n")
+            buf = lines.pop()[-200:]
+            for line in lines:
+                if parse_sentence(line.decode("ascii", "replace")):
+                    return True
         return False
 
-    port = serial.Serial(DEVICE, 115200, timeout=1)
+    port = serial.Serial(DEVICE, 115200, timeout=0.2)
     if not talking(port):
         port.close()
-        port = serial.Serial(DEVICE, 9600, timeout=1)
+        port = serial.Serial(DEVICE, 9600, timeout=0.2)
         if not talking(port):
             port.close()
             raise IOError("no NMEA data on %s at 115200 or 9600 baud" % DEVICE)
@@ -359,7 +366,7 @@ def open_gps():
         port.flush()
         time.sleep(0.3)
         port.close()
-        port = serial.Serial(DEVICE, 115200, timeout=1)
+        port = serial.Serial(DEVICE, 115200, timeout=0.2)
         if not talking(port):
             raise IOError("GPS stopped talking after switching to 115200 baud")
     # RMC + GGA only, then the update rate
@@ -383,13 +390,17 @@ def run():
     last_run = (read_json(RUNS_FILE, []) or [None])[-1]
     fix_state = {"fix": False, "sats": 0, "hdop": None, "mph": 0.0}
     try:
+        last_good = time.time()
         while True:
-            raw = port.readline()
-            if not raw:
-                continue
-            msg = parse_sentence(raw.decode("ascii", "replace"))
+            raw = port.readline(256)
+            msg = parse_sentence(raw.decode("ascii", "replace")) if raw else None
             if msg is None:
+                if time.time() - last_good > 10:
+                    # e.g. the module lost power and fell back to 9600 baud;
+                    # exit so systemd restarts us and we probe again
+                    raise IOError("no valid GPS data for 10 seconds")
                 continue
+            last_good = time.time()
             if msg["type"] == "GGA":
                 gga = msg
                 fix_state["sats"] = msg["sats"]
