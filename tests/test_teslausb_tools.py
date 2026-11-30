@@ -164,3 +164,27 @@ def test_update_already_running_is_refused(tt, monkeypatch):
     (tt._tmp / "update.json").write_text(json.dumps({"state": "running", "time": time.time()}))
     st, body, _ = call(tt, monkeypatch, body={"action": "update"})
     assert st == "Status: 400 Bad Request" and "already" in body["error"]
+
+
+def test_update_restarts_archiving_only_when_idle(tt, monkeypatch):
+    calls = []
+    monkeypatch.setattr(tt, "latest_commit", lambda r, b: {"sha": "a" * 40, "date": "2026-01-01T00:00:00Z", "message": "m"})
+    monkeypatch.setattr(tt, "install_tree", lambda *a, **k: ["x"])
+
+    def fake_run(cmd, timeout=15):
+        calls.append(cmd)
+        if cmd[:2] == ["curl", "-fsSL"] and "-o" in cmd:
+            open(cmd[cmd.index("-o") + 1], "wb").write(b"0" * 2000)
+        return ""
+    monkeypatch.setattr(tt, "run", fake_run)
+    monkeypatch.setattr(tt, "ARCHIVE_STATUS", str(tt._tmp / "archive.json"))
+    monkeypatch.setattr(tt, "WORK_DIR", str(tt._tmp / "work"))
+    (tt._tmp / "archive.json").write_text(json.dumps({"state": "home_idle"}))
+    assert tt.do_update() == 0
+    assert ["systemctl", "restart", "teslausb"] in calls
+    assert calls.index(["systemctl", "restart", "teslausb"]) < calls.index(["mount", "-o", "remount,ro", "/"])
+    calls.clear()
+    (tt._tmp / "archive.json").write_text(json.dumps({"state": "archiving"}))
+    assert tt.do_update() == 0
+    assert ["systemctl", "restart", "teslausb"] not in calls
+    assert "archive is running" in json.load(open(str(tt._tmp / "update.json")))["note"]

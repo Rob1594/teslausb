@@ -36,6 +36,7 @@ SETUP_CONF = os.environ.get("TOOLS_SETUP_CONF", "/root/teslausb_setup_variables.
 VERSION_FILE = os.environ.get("TOOLS_VERSION_FILE", "/mutable/teslausb_version.json")
 UPDATE_STATUS = os.environ.get("TOOLS_UPDATE_STATUS", "/tmp/teslausb_update.json")
 SENSE_CMD_FILE = os.environ.get("SENSE_CMD_FILE", "/tmp/sense_cmd.json")
+ARCHIVE_STATUS = os.environ.get("TESLAUSB_ARCHIVE_STATUS", "/tmp/archive_status.json")
 BIN_DIR = os.environ.get("TOOLS_BIN_DIR", "/root/bin")
 WWW_DIR = os.environ.get("TOOLS_WWW_DIR", "/var/www/html")
 WORK_DIR = os.environ.get("TOOLS_WORK_DIR", "/tmp/teslausb-update")
@@ -198,26 +199,39 @@ def do_update():
         run(["tar", "-xzf", archive, "-C", src, "--strip-components=1"], 120)
         set_update("running", step="Installing")
         run(["/root/bin/remountfs_rw"], 30)
+        archiving = False
         try:
             copied = install_tree(src, archive_system=setup_var("ARCHIVE_SYSTEM"))
             write_json(VERSION_FILE, {"sha": latest["sha"], "date": latest["date"],
                                       "message": latest["message"], "repo": repo,
                                       "branch": branch, "installed": int(time.time())})
         finally:
+            # Running scripts (archiveloop) keep their old, replaced files open,
+            # which stops / going back to read-only until they restart.
+            set_update("running", step="Restarting services")
+            archiving = archive_busy()
+            keys = ("gps", "sense") if archiving else ("archive", "gps", "sense")
+            for key in keys:
+                if service_state(SERVICES[key])["active"] == "active":
+                    run(["systemctl", "restart", SERVICES[key]], 60)
             run(["sync"], 30)
             run(["mount", "-o", "remount,ro", "/"], 30)
             run(["mount", "-o", "remount,ro", "/teslausb"], 30)
-        set_update("running", step="Restarting loggers")
-        for key in ("gps", "sense"):
-            if service_state(SERVICES[key])["active"] == "active":
-                run(["systemctl", "restart", SERVICES[key]], 30)
         shutil.rmtree(WORK_DIR, ignore_errors=True)
+        note = ("An archive is running, so archiving keeps the old version until it "
+                "restarts (the drive stays writable until then)." if archiving else
+                "All services restarted on the new version.")
         set_update("done", sha=latest["sha"], message=latest["message"], copied=len(copied),
-                   note="Archiving picks up the new version at its next restart.")
+                   note=note)
     except Exception as e:  # pylint: disable=broad-except
         set_update("failed", error=str(e))
         return 1
     return 0
+
+
+def archive_busy():
+    st = read_json(ARCHIVE_STATUS, {}) or {}
+    return st.get("state") in ("archiving", "preparing")
 
 
 def start_update():

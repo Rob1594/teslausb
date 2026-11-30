@@ -4106,7 +4106,7 @@ function refreshSats() {
       kv("Satellites", sats.length + " in view · " + tracked.length + " heard · " + used + " in use") +
       kv("Strongest signal", best ? best + " dB-Hz" : "–") +
       kv("Accuracy (HDOP)", d.hdop === null || d.hdop === undefined ? "–" : String(d.hdop)) +
-      kv("Antenna", esc(ant[d.antenna] || "unknown"), d.antenna === "external, shorted" ? "bad" : "") +
+      kv("Antenna", esc(ant[d.antenna] || "not reported by this GPS"), d.antenna === "external, shorted" ? "bad" : "") +
       kv("Update rate", d.rate_hz ? d.rate_hz + " per second" : "–") +
       '</div></div>' + satBars(sats) +
       '<div class="muted small" style="margin-top:6px">Green 35+ dB-Hz is a strong signal, amber 25–35 usable, red is weak. ' +
