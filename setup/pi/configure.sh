@@ -458,11 +458,8 @@ function check_and_install_sense_hat () {
   then
     echo "dtparam=i2c_arm=on" >> "$bootdir/config.txt"
   fi
-  if ! grep -q '^dtparam=i2c_arm_baudrate=' "$bootdir/config.txt"
-  then
-    # 400 kHz leaves room for 119 Hz motion samples plus the LED matrix
-    echo "dtparam=i2c_arm_baudrate=400000" >> "$bootdir/config.txt"
-  fi
+  # Leave the I2C bus at the default 100 kHz: at 400 kHz the Sense HAT's LED
+  # controller makes the bus glitch. 100 kHz is enough for 119 Hz samples.
   if ! grep -q '^i2c-dev' /etc/modules
   then
     echo "i2c-dev" >> /etc/modules

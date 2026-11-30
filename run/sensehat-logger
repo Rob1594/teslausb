@@ -411,7 +411,14 @@ class SenseHat(object):
         self.hts_calib = None
 
     def init_imu(self):
-        if self.bus.read_byte_data(ADDR_IMU, 0x0F) != 0x68:
+        for _ in range(5):
+            try:
+                if self.bus.read_byte_data(ADDR_IMU, 0x0F) == 0x68:
+                    break
+            except (IOError, OSError):
+                pass
+            time.sleep(0.2)
+        else:
             raise IOError("LSM9DS1 not found at 0x%02x" % ADDR_IMU)
         self.bus.write_byte_data(ADDR_IMU, 0x22, 0x44)  # CTRL_REG8: BDU, auto-increment
         self.bus.write_byte_data(ADDR_IMU, 0x10, 0x60)  # gyro 119 Hz, 245 dps
@@ -769,10 +776,20 @@ class Logger(object):
         self.hat.init_env()
         log("Sense HAT ready (calibrated: %s)" % self.orient.calibrated)
         t_disp = t_gps = t_status = t_env = t_cal = 0.0
+        errors = collections.deque(maxlen=50)
         try:
             while True:
-                sample = self.hat.imu_sample()
                 now = time.time()
+                try:
+                    sample = self.hat.imu_sample()
+                except (IOError, OSError):
+                    # an occasional I2C glitch: skip the sample; if they keep
+                    # coming, exit and let systemd restart us
+                    errors.append(now)
+                    if len(errors) == errors.maxlen and now - errors[0] < 10:
+                        raise
+                    time.sleep(0.01)
+                    continue
                 if sample is not None:
                     self.on_sample(sample[0], sample[1], now)
                 else:
@@ -781,8 +798,11 @@ class Logger(object):
                     self.poll_gps(now)
                     t_gps = now
                 if now - t_disp >= 0.1:
-                    self.poll_joystick(now)
-                    self.hat.show(self.render(now), LED_ROTATION)
+                    try:
+                        self.poll_joystick(now)
+                        self.hat.show(self.render(now), LED_ROTATION)
+                    except (IOError, OSError):
+                        pass
                     t_disp = now
                 if now - t_status >= 1.0:
                     if self.drive:
