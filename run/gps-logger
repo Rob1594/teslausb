@@ -1,0 +1,481 @@
+#!/usr/bin/env python3
+"""
+gps-logger: records drives from a serial NMEA GPS (Adafruit Ultimate GPS HAT
+or similar MediaTek/PA1616 module) and times 0-30 / 0-60 / 0-100 mph runs.
+
+  * switches the module to 115200 baud, 10 updates/second, RMC + GGA only
+  * writes one CSV per drive to GPS_LOG_DIR while the car is moving
+    (drive-YYYYmmdd-HHMMSS.csv, UTC). The file being written ends in .part;
+    archiveloop copies finished files to the archive share.
+  * detects launches from a standstill and records 0-30/0-60/0-100 times
+    (linear interpolation between fixes) in the drive's -runs.json and in
+    GPS_RUNS_FILE (last 50 runs, for the dashboard)
+  * sets the system clock from GPS when it is off by more than 30 s
+    (the Pi has no RTC and often no internet in the car)
+  * writes a small status file (no coordinates) for the dashboard
+
+Usage:
+  gps-logger run              run the logger (used by gps-logger.service)
+  gps-logger status           print the current status JSON
+  gps-logger analyze FILE...  re-detect runs in drive CSVs and print them
+
+Needs python3-serial for "run". Python 3.5+.
+"""
+
+import calendar
+import csv
+import glob
+import json
+import os
+import subprocess
+import sys
+import time
+
+DEVICE = os.environ.get("GPS_DEVICE", "/dev/serial0")
+LOG_DIR = os.environ.get("GPS_LOG_DIR", "/mutable/GPSLogs")
+STATUS_FILE = os.environ.get("GPS_STATUS_FILE", "/tmp/gps_status.json")
+RUNS_FILE = os.environ.get("GPS_RUNS_FILE", "/mutable/gps_runs.json")
+RATE_HZ = int(os.environ.get("GPS_RATE_HZ", "10"))
+SET_CLOCK = os.environ.get("GPS_SET_CLOCK", "true") == "true"
+
+MPH_PER_KNOT = 1.150779
+DRIVE_START_MPH = 5.0     # open a drive log above this speed
+DRIVE_IDLE_MPH = 2.0      # below this counts as stopped
+DRIVE_END_SECS = 300      # close the drive log after this long stopped
+STANDSTILL_MPH = 0.5      # a launch starts from below this
+RUN_TARGETS = (30, 60, 100)
+RUN_MAX_SECS = 30.0       # give up on a run after this long
+RUN_LIFT_MPH = 3.0        # run ends if speed drops this far below its peak
+MAX_RUNS_KEPT = 50
+
+CSV_FIELDS = ["time_utc", "epoch", "lat", "lon", "mph", "course",
+              "alt_m", "sats", "hdop", "fix"]
+
+
+# ---------------------------------------------------------------- NMEA
+
+def nmea_checksum(body):
+    value = 0
+    for ch in body:
+        value ^= ord(ch)
+    return value
+
+
+def pmtk(body):
+    """Return a complete PMTK command line, e.g. pmtk('PMTK220,100')."""
+    return "$%s*%02X\r\n" % (body, nmea_checksum(body))
+
+
+def _float(text):
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def _int(text):
+    try:
+        return int(text)
+    except ValueError:
+        return None
+
+
+def to_degrees(value, hemisphere):
+    """ddmm.mmmm / dddmm.mmmm plus N/S/E/W -> signed decimal degrees."""
+    if not value or not hemisphere:
+        return None
+    raw = _float(value)
+    if raw is None:
+        return None
+    degrees = int(raw // 100)
+    result = degrees + (raw - degrees * 100) / 60.0
+    if hemisphere in ("S", "W"):
+        result = -result
+    return round(result, 7)
+
+
+def parse_sentence(line):
+    """Parse one NMEA line. Returns a dict for RMC/GGA, else None."""
+    line = line.strip()
+    if not line.startswith("$") or "*" not in line:
+        return None
+    body, _, given = line[1:].partition("*")
+    try:
+        if int(given[:2], 16) != nmea_checksum(body):
+            return None
+    except ValueError:
+        return None
+    fields = body.split(",")
+    kind = fields[0][2:]
+    if kind == "RMC" and len(fields) >= 10:
+        result = {
+            "type": "RMC",
+            "time": fields[1],
+            "valid": fields[2] == "A",
+            "lat": to_degrees(fields[3], fields[4]),
+            "lon": to_degrees(fields[5], fields[6]),
+            "knots": _float(fields[7]),
+            "course": _float(fields[8]),
+            "date": fields[9],
+        }
+        result["epoch"] = nmea_epoch(fields[9], fields[1])
+        return result
+    if kind == "GGA" and len(fields) >= 10:
+        return {
+            "type": "GGA",
+            "time": fields[1],
+            "quality": _int(fields[6]) or 0,
+            "sats": _int(fields[7]) or 0,
+            "hdop": _float(fields[8]),
+            "alt_m": _float(fields[9]),
+        }
+    return None
+
+
+def nmea_epoch(date, hms):
+    """ddmmyy + hhmmss.sss (UTC) -> float epoch seconds, or None."""
+    if len(date) != 6 or len(hms) < 6:
+        return None
+    try:
+        day, month, yy = int(date[0:2]), int(date[2:4]), int(date[4:6])
+        year = 1900 + yy if yy >= 80 else 2000 + yy
+        hour, minute = int(hms[0:2]), int(hms[2:4])
+        second = float(hms[4:])
+        if year < 2020:          # module hasn't got the date yet
+            return None
+        whole = calendar.timegm((year, month, day, hour, minute, 0, 0, 0, 0))
+    except (ValueError, OverflowError):
+        return None
+    return whole + second
+
+
+def iso_utc(epoch):
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(epoch)) + \
+        ".%03dZ" % int(round((epoch % 1) * 1000) % 1000)
+
+
+# ---------------------------------------------------------------- runs
+
+class RunDetector(object):
+    """Times launches from a standstill: 0-30, 0-60, 0-100 mph.
+
+    The clock starts at the last fix below STANDSTILL_MPH before the car
+    moves (like most GPS timers, no one-foot rollout). Each target time is
+    interpolated between the two fixes that straddle it.
+    """
+
+    def __init__(self):
+        self.last_still = None   # epoch of the latest standstill fix
+        self.run = None
+        self.prev = (0.0, 0.0)
+
+    def feed(self, epoch, mph):
+        """Feed one fix. Returns a finished run dict, or None."""
+        finished = None
+        if self.run is not None:
+            finished = self._update(epoch, mph)
+            if self.run is not None and mph < STANDSTILL_MPH:
+                finished = self._finish()      # stopped again mid-run
+        elif mph >= STANDSTILL_MPH and self.last_still is not None \
+                and epoch - self.last_still < 2.0:
+            self.run = {"start": self.last_still, "peak_mph": mph, "times": {}}
+            self.prev = (self.last_still, 0.0)
+            finished = self._update(epoch, mph)
+        if mph < STANDSTILL_MPH:
+            self.last_still = epoch
+        self.prev = (epoch, mph)
+        return finished
+
+    def flush(self):
+        """End of data: return a pending run if it got far enough."""
+        if self.run is None:
+            return None
+        return self._finish()
+
+    def _update(self, epoch, mph):
+        run = self.run
+        prev_epoch, prev_mph = self.prev
+        for target in RUN_TARGETS:
+            key = "0-%d" % target
+            if key not in run["times"] and prev_mph < target <= mph and mph > prev_mph:
+                frac = (target - prev_mph) / (mph - prev_mph)
+                at = prev_epoch + frac * (epoch - prev_epoch)
+                run["times"][key] = round(at - run["start"], 2)
+        run["peak_mph"] = max(run["peak_mph"], mph)
+        lifted = mph < run["peak_mph"] - RUN_LIFT_MPH
+        too_long = epoch - run["start"] > RUN_MAX_SECS
+        all_done = len(run["times"]) == len(RUN_TARGETS)
+        if lifted or too_long or all_done:
+            return self._finish()
+        return None
+
+    def _finish(self):
+        run, self.run = self.run, None
+        self.last_still = None
+        if "0-%d" % RUN_TARGETS[0] not in run["times"]:
+            return None   # just creeping, not a launch
+        return {
+            "start_utc": iso_utc(run["start"]),
+            "start": run["start"],
+            "times": run["times"],
+            "peak_mph": round(run["peak_mph"], 1),
+        }
+
+
+# ---------------------------------------------------------------- drive log
+
+class DriveLog(object):
+    def __init__(self, log_dir):
+        self.log_dir = log_dir
+        self.path = None
+        self.handle = None
+        self.writer = None
+        self.stopped_since = None
+        self.runs = []
+
+    @property
+    def active(self):
+        return self.handle is not None
+
+    def feed(self, row):
+        mph = float(row["mph"])
+        epoch = float(row["epoch"])
+        if not self.active:
+            if mph >= DRIVE_START_MPH:
+                self._open(epoch)
+            else:
+                return
+        self.writer.writerow(row)
+        if mph < DRIVE_IDLE_MPH:
+            if self.stopped_since is None:
+                self.stopped_since = epoch
+            elif epoch - self.stopped_since > DRIVE_END_SECS:
+                self.close()
+        else:
+            self.stopped_since = None
+
+    def add_run(self, run):
+        self.runs.append(run)
+
+    def _open(self, epoch):
+        if not os.path.isdir(self.log_dir):
+            os.makedirs(self.log_dir)
+        name = time.strftime("drive-%Y%m%d-%H%M%S", time.gmtime(epoch))
+        self.path = os.path.join(self.log_dir, name + ".csv.part")
+        self.handle = open(self.path, "w")
+        self.writer = csv.DictWriter(self.handle, fieldnames=CSV_FIELDS)
+        self.writer.writeheader()
+        self.stopped_since = None
+        self.runs = []
+
+    def flush(self):
+        if self.handle:
+            self.handle.flush()
+
+    def close(self):
+        if not self.handle:
+            return
+        self.handle.close()
+        final = self.path[:-len(".part")]
+        if self.runs:
+            write_json(final[:-len(".csv")] + "-runs.json", self.runs)
+        os.rename(self.path, final)
+        self.path = self.handle = self.writer = None
+        self.stopped_since = None
+        self.runs = []
+
+
+def finish_leftovers(log_dir):
+    """A crash or power cut leaves .part files; they're complete up to then."""
+    for path in glob.glob(os.path.join(log_dir, "*.csv.part")):
+        try:
+            os.rename(path, path[:-len(".part")])
+        except OSError:
+            pass
+
+
+# ---------------------------------------------------------------- helpers
+
+def write_json(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=1)
+    os.rename(tmp, path)
+
+
+def read_json(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (IOError, OSError, ValueError):
+        return default
+
+
+def record_run(run, drive_file):
+    runs = read_json(RUNS_FILE, [])
+    entry = dict(run)
+    entry["drive"] = os.path.basename(drive_file or "").replace(".part", "")
+    runs.append(entry)
+    write_json(RUNS_FILE, runs[-MAX_RUNS_KEPT:])
+
+
+def maybe_set_clock(epoch):
+    if not SET_CLOCK or epoch is None:
+        return False
+    if abs(epoch - time.time()) <= 30:
+        return False
+    subprocess.call(["date", "-u", "-s", "@%d" % int(round(epoch))],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return True
+
+
+def log(msg):
+    sys.stdout.write("%s gps-logger: %s\n" % (time.strftime("%H:%M:%S"), msg))
+    sys.stdout.flush()
+
+
+# ---------------------------------------------------------------- serial
+
+def open_gps():
+    """Open the module at 115200 baud and 10 Hz. Returns a serial port."""
+    import serial  # python3-serial; imported here so tests don't need it
+
+    def talking(port):
+        port.reset_input_buffer()
+        deadline = time.time() + 3
+        while time.time() < deadline:
+            if parse_sentence(port.readline().decode("ascii", "replace")):
+                return True
+        return False
+
+    port = serial.Serial(DEVICE, 115200, timeout=1)
+    if not talking(port):
+        port.close()
+        port = serial.Serial(DEVICE, 9600, timeout=1)
+        if not talking(port):
+            port.close()
+            raise IOError("no NMEA data on %s at 115200 or 9600 baud" % DEVICE)
+        port.write(pmtk("PMTK251,115200").encode())
+        port.flush()
+        time.sleep(0.3)
+        port.close()
+        port = serial.Serial(DEVICE, 115200, timeout=1)
+        if not talking(port):
+            raise IOError("GPS stopped talking after switching to 115200 baud")
+    # RMC + GGA only, then the update rate
+    port.write(pmtk("PMTK314,0,1,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0").encode())
+    time.sleep(0.1)
+    port.write(pmtk("PMTK220,%d" % int(1000 / RATE_HZ)).encode())
+    port.flush()
+    return port
+
+
+def run():
+    if os.path.isdir(LOG_DIR):
+        finish_leftovers(LOG_DIR)
+    port = open_gps()
+    log("GPS open on %s at 115200 baud, %d Hz" % (DEVICE, RATE_HZ))
+    drive = DriveLog(LOG_DIR)
+    runs = RunDetector()
+    gga = {}
+    clock_checked = False
+    last_status = 0
+    last_run = (read_json(RUNS_FILE, []) or [None])[-1]
+    fix_state = {"fix": False, "sats": 0, "hdop": None, "mph": 0.0}
+    try:
+        while True:
+            raw = port.readline()
+            if not raw:
+                continue
+            msg = parse_sentence(raw.decode("ascii", "replace"))
+            if msg is None:
+                continue
+            if msg["type"] == "GGA":
+                gga = msg
+                fix_state["sats"] = msg["sats"]
+                fix_state["hdop"] = msg["hdop"]
+                continue
+            fix_state["fix"] = bool(msg["valid"] and msg["epoch"])
+            if fix_state["fix"]:
+                if not clock_checked:
+                    if maybe_set_clock(msg["epoch"]):
+                        log("set system clock from GPS: %s" % iso_utc(msg["epoch"]))
+                    clock_checked = True
+                mph = round((msg["knots"] or 0.0) * MPH_PER_KNOT, 2)
+                fix_state["mph"] = mph
+                same = gga.get("time") == msg["time"]
+                row = {
+                    "time_utc": iso_utc(msg["epoch"]),
+                    "epoch": "%.2f" % msg["epoch"],
+                    "lat": msg["lat"], "lon": msg["lon"], "mph": mph,
+                    "course": msg["course"],
+                    "alt_m": gga.get("alt_m") if same else "",
+                    "sats": gga.get("sats") if same else "",
+                    "hdop": gga.get("hdop") if same else "",
+                    "fix": gga.get("quality") if same else "",
+                }
+                was_active = drive.active
+                drive.feed(row)
+                if drive.active and not was_active:
+                    log("drive started: %s" % os.path.basename(drive.path))
+                if was_active and not drive.active:
+                    log("drive ended")
+                finished = runs.feed(msg["epoch"], mph)
+                if finished:
+                    drive.add_run(finished)
+                    record_run(finished, drive.path)
+                    last_run = finished
+                    log("run: %s (peak %.1f mph)" % (
+                        ", ".join("%s %.2fs" % kv for kv in sorted(finished["times"].items())),
+                        finished["peak_mph"]))
+            now = time.time()
+            if now - last_status >= 1:
+                drive.flush()
+                write_json(STATUS_FILE, {
+                    "time": int(now), "fix": fix_state["fix"],
+                    "sats": fix_state["sats"], "hdop": fix_state["hdop"],
+                    "mph": fix_state["mph"], "rate_hz": RATE_HZ,
+                    "logging": drive.active,
+                    "drive": os.path.basename(drive.path) if drive.path else None,
+                    "last_run": last_run,
+                })
+                last_status = now
+    finally:
+        drive.close()
+
+
+# ---------------------------------------------------------------- CLI
+
+def analyze(paths):
+    results = []
+    for path in paths:
+        detector = RunDetector()
+        with open(path) as f:
+            for row in csv.DictReader(f):
+                done = detector.feed(float(row["epoch"]), float(row["mph"]))
+                if done:
+                    done["drive"] = os.path.basename(path)
+                    results.append(done)
+        done = detector.flush()
+        if done:
+            done["drive"] = os.path.basename(path)
+            results.append(done)
+    return results
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else "status"
+    if cmd == "run":
+        run()
+    elif cmd == "status":
+        print(json.dumps(read_json(STATUS_FILE, {"running": False}), indent=1))
+    elif cmd == "analyze" and len(argv) > 2:
+        print(json.dumps(analyze(argv[2:]), indent=1))
+    else:
+        sys.stderr.write(__doc__)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -118,7 +118,7 @@ def test_clip_stats_counts_and_skips_dangling(ts, tmp_path):
 
 def test_collect_runs_without_pi_hardware(ts):
     data = ts.collect()
-    assert set(data) == {"time", "archive", "system", "storage", "network", "clips"}
+    assert set(data) == {"time", "archive", "system", "storage", "network", "clips", "gps"}
     json.dumps(data)
 
 
@@ -135,3 +135,31 @@ def test_archive_info_counts_bytes_already_archived(ts):
     assert info["bytes_done"] == 6 * gib and info["percent"] == 66
     # 1 GiB this run in 100 s; 3 GiB left -> 300 s
     assert 295 <= info["eta_seconds"] <= 305
+
+
+def test_gps_absent_when_no_logger(ts, monkeypatch):
+    monkeypatch.setattr(ts, "GPS_STATUS", str(ts._tmp / "nope.json"))
+    monkeypatch.setattr(ts, "GPS_RUNS", str(ts._tmp / "nope-runs.json"))
+    assert ts.gps_info() is None
+
+
+def test_gps_best_and_recent_runs(ts, monkeypatch):
+    status = ts._tmp / "gps.json"
+    runs = ts._tmp / "runs.json"
+    now = 1796000000
+    status.write_text(json.dumps({"time": now - 2, "fix": True, "sats": 9, "hdop": 0.9,
+                                  "mph": 0.0, "rate_hz": 10, "logging": False}))
+    runs.write_text(json.dumps([
+        {"start_utc": "2026-11-29T17:00:00.000Z", "times": {"0-30": 1.9, "0-60": 4.2}, "peak_mph": 64},
+        {"start_utc": "2026-11-29T17:05:00.000Z", "times": {"0-30": 1.7, "0-60": 4.4}, "peak_mph": 70},
+        {"start_utc": "bad", "times": {}},
+    ]))
+    monkeypatch.setattr(ts, "GPS_STATUS", str(status))
+    monkeypatch.setattr(ts, "GPS_RUNS", str(runs))
+    g = ts.gps_info(now)
+    assert g["running"] and g["fix"] and g["sats"] == 9
+    assert g["best"]["0-60"]["secs"] == 4.2 and g["best"]["0-30"]["secs"] == 1.7
+    assert [r["peak_mph"] for r in g["recent"]] == [70, 64]
+    # stale status file: logger not running
+    g = ts.gps_info(now + 60)
+    assert not g["running"] and not g["fix"] and g["sats"] is None

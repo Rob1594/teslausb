@@ -507,3 +507,11 @@ export TEMPERATURE_POSTARCHIVE=true
 
 # Uncomment and change if you want a different branch than main-dev
 # export BRANCH=main-dev
+
+# GPS drive logger for a serial GPS on the GPIO header (tested with the
+# Adafruit Ultimate GPS Pi HAT). Logs each drive at 10 updates/second to
+# /mutable/GPSLogs, times 0-30/0-60/0-100 mph launches from a stop, sets the
+# clock from GPS, and archives the logs to a GPSLogs folder on the archive
+# share. Needs the GPIO UART, so Bluetooth is turned off (or moved to the
+# mini UART if TESLA_BLE_VIN is set).
+#export GPS_LOGGER=true

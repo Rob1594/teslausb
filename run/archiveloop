@@ -745,8 +745,32 @@ function archive_clips () {
     log "Music archive not configured or unreachable"
   fi
 
+  archive_gps_logs
+
   touch /tmp/flag_post_archive  #Set post-archive flag for optional temperature logging
   /root/bin/disconnect-archive.sh
+}
+
+# Finished drive logs from gps-logger (the one being written ends in .part).
+function archive_gps_logs () {
+  local src=/mutable/GPSLogs
+  if [ ! -d "$src" ] || [ -z "$(find "$src" -maxdepth 1 -type f ! -name '*.part' ! -name '*.tmp' -print -quit 2> /dev/null)" ]
+  then
+    return 0
+  fi
+  if [ -z "${ARCHIVE_MOUNT:-}" ] || ! timeout 5 [ -d "$ARCHIVE_MOUNT" ]
+  then
+    log "GPS logs waiting: archive mount not available"
+    return 0
+  fi
+  mkdir -p "$ARCHIVE_MOUNT/GPSLogs" || return 0
+  if rsync -rt --no-perms --no-owner --no-group --remove-source-files \
+       --exclude '*.part' --exclude '*.tmp' "$src/" "$ARCHIVE_MOUNT/GPSLogs/" &> /tmp/gpsrsynclog
+  then
+    log "Archived GPS logs."
+  else
+    log "Archiving GPS logs failed: $(tail -1 /tmp/gpsrsynclog)"
+  fi
 }
 
 function slowblink () {

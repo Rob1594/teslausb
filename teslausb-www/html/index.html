@@ -1113,6 +1113,10 @@ input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accen
         <div class="card-head"><h2>Wi-Fi</h2></div>
         <div id="dash-network"></div>
       </section>
+      <section class="card card-wide" id="dash-gps-card" hidden>
+        <div class="card-head"><h2>GPS &amp; launches</h2><span class="badge" id="dash-gps-state"></span></div>
+        <div id="dash-gps"></div>
+      </section>
       <section class="card card-wide">
         <div class="card-head"><h2>Recordings on the Pi</h2><span class="muted small" id="dash-clips-age"></span></div>
         <div id="dash-clips"></div>
@@ -3623,6 +3627,54 @@ function renderClips(c, now) {
   document.getElementById("dash-clips").innerHTML = html;
 }
 
+function fmtRunTime(utc) {
+  if (!utc) return "";
+  const d = new Date(utc);
+  return isNaN(d) ? "" : d.toLocaleString([], {month: "short", day: "numeric", hour: "numeric", minute: "2-digit"});
+}
+
+function renderGps(g) {
+  const card = document.getElementById("dash-gps-card");
+  if (!g) { card.hidden = true; return; }
+  card.hidden = false;
+  const badge = document.getElementById("dash-gps-state");
+  if (!g.running) { badge.textContent = "Logger stopped"; badge.className = "badge bad"; }
+  else if (!g.fix) { badge.textContent = "Searching for satellites"; badge.className = "badge warn"; }
+  else if (g.logging) { badge.textContent = "Recording drive"; badge.className = "badge ok"; }
+  else { badge.textContent = "Locked"; badge.className = "badge ok"; }
+
+  let html = "";
+  if (g.running) {
+    html += kv("Satellites", g.sats === null || g.sats === undefined ? "–" : String(g.sats)) +
+            kv("Accuracy (HDOP)", g.hdop === null || g.hdop === undefined ? "–" : String(g.hdop)) +
+            kv("Speed", g.fix ? (Math.round(g.mph * 10) / 10) + " mph" : "–") +
+            kv("Update rate", g.rate_hz ? g.rate_hz + " per second" : "–");
+  }
+  const keys = ["0-30", "0-60", "0-100"];
+  const best = g.best || {};
+  if (keys.some(function(k) { return best[k]; })) {
+    html += '<div class="muted small" style="margin-top:10px">Best times</div>';
+    keys.forEach(function(k) {
+      if (best[k]) html += kv(k + " mph", best[k].secs.toFixed(2) + " s · " + esc(fmtRunTime(best[k].start_utc)));
+    });
+  }
+  const recent = g.recent || [];
+  if (recent.length) {
+    html += '<table class="cliptable" style="margin-top:10px"><thead><tr><th>Launch</th>' +
+      keys.map(function(k) { return '<th class="n">' + k + '</th>'; }).join("") +
+      '<th class="n">Peak</th></tr></thead><tbody>';
+    recent.forEach(function(r) {
+      html += '<tr><td>' + esc(fmtRunTime(r.start_utc)) + '</td>' +
+        keys.map(function(k) { return '<td class="n">' + (r.times[k] ? r.times[k].toFixed(2) + " s" : "–") + '</td>'; }).join("") +
+        '<td class="n">' + esc(String(r.peak_mph)) + ' mph</td></tr>';
+    });
+    html += '</tbody></table>';
+  } else {
+    html += '<div class="muted" style="margin-top:10px">No launches recorded yet. Times are measured from a full stop.</div>';
+  }
+  document.getElementById("dash-gps").innerHTML = html;
+}
+
 var dashBusy = false;
 function refreshDashboard() {
   if (dashBusy) return;
@@ -3635,6 +3687,7 @@ function refreshDashboard() {
       renderStorage(d.storage || {}, d.time);
       renderNetwork(d.network);
       renderClips(d.clips || {}, d.time);
+      renderGps(d.gps);
     })
     .catch(function() {
       const badge = document.getElementById("dash-state");

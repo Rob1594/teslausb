@@ -359,6 +359,63 @@ function check_and_install_temperature_monitor () {
   return 0
 }
 
+function check_and_install_gps_logger () {
+  local install_path="$1"
+
+  if [ "${GPS_LOGGER:-false}" != "true" ]
+  then
+    systemctl disable gps-logger.service &> /dev/null || true
+    return 0
+  fi
+
+  log_progress "Installing GPS logger"
+  DEBIAN_FRONTEND=noninteractive apt-get -y --force-yes install python3-serial
+  copy_script run/gps-logger "$install_path"
+
+  # The GPS HAT talks on the GPIO UART (pins 8/10) and needs the full PL011
+  # UART, which Bluetooth normally has. If the Tesla BLE feature is in use,
+  # move Bluetooth to the mini UART; otherwise turn Bluetooth off.
+  # Also stop the kernel using the UART as a serial console.
+  local bootdir
+  local btoverlay=disable-bt
+  bootdir=$(readlink -f /teslausb)
+  if [ -n "${TESLA_BLE_VIN:-}" ]
+  then
+    btoverlay=miniuart-bt
+  fi
+  if ! grep -q '^enable_uart=1' "$bootdir/config.txt"
+  then
+    echo "enable_uart=1" >> "$bootdir/config.txt"
+  fi
+  if ! grep -qE '^dtoverlay=(disable-bt|miniuart-bt)' "$bootdir/config.txt"
+  then
+    echo "dtoverlay=$btoverlay" >> "$bootdir/config.txt"
+  fi
+  sed -i -e 's/console=serial0,[0-9]* //' "$bootdir/cmdline.txt"
+  if [ "$btoverlay" = disable-bt ]
+  then
+    systemctl disable hciuart &> /dev/null || true
+  fi
+
+  cat << EOF > /lib/systemd/system/gps-logger.service
+[Unit]
+Description=TeslaUSB GPS drive logger
+After=mutable.mount
+Requires=mutable.mount
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /root/bin/gps-logger run
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl enable gps-logger.service
+  log_progress "GPS logger enabled (takes effect after reboot)"
+}
+
 function install_archive_scripts () {
   local install_path="$1"
   local archive_module="$2"
@@ -812,6 +869,7 @@ log_progress "Using archive module: $archive_module"
 
 install_archive_scripts /root/bin "$archive_module"
 /tmp/verify-and-configure-archive.sh
+check_and_install_gps_logger /root/bin
 
 systemctl disable teslausb.service || true
 

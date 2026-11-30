@@ -28,6 +28,8 @@ STATUS_FILE = os.environ.get("TESLAUSB_ARCHIVE_STATUS", "/tmp/archive_status.jso
 LAST_FILE = os.environ.get("TESLAUSB_ARCHIVE_LAST", "/mutable/archive_last.json")
 RSYNC_LOG = os.environ.get("TESLAUSB_RSYNC_LOG", "/tmp/rsynclog")
 CLIPS_ROOT = os.environ.get("TESLAUSB_CLIPS_ROOT", "/mutable/TeslaCam")
+GPS_STATUS = os.environ.get("TESLAUSB_GPS_STATUS", "/tmp/gps_status.json")
+GPS_RUNS = os.environ.get("TESLAUSB_GPS_RUNS", "/mutable/gps_runs.json")
 BACKINGFILES = os.environ.get("TESLAUSB_BACKINGFILES", "/backingfiles")
 CLIP_CACHE = "/tmp/teslausb-clipstats.json"
 CLIP_CACHE_SECONDS = 120
@@ -344,6 +346,34 @@ def clip_stats(root=CLIPS_ROOT, cache=CLIP_CACHE, max_age=CLIP_CACHE_SECONDS):
     return result
 
 
+def gps_info(now=None):
+    """GPS logger status and launch times, or None if there's no logger."""
+    now = now or time.time()
+    status = read_json(GPS_STATUS)
+    runs = read_json(GPS_RUNS)
+    if status is None and runs is None:
+        return None
+    status = status or {}
+    runs = [r for r in (runs or []) if isinstance(r, dict) and r.get("times")]
+    running = bool(status) and now - status.get("time", 0) < 10
+    best = {}
+    for r in runs:
+        for key, secs in r["times"].items():
+            if key not in best or secs < best[key]["secs"]:
+                best[key] = {"secs": secs, "start_utc": r.get("start_utc")}
+    return {
+        "running": running,
+        "fix": running and bool(status.get("fix")),
+        "sats": status.get("sats") if running else None,
+        "hdop": status.get("hdop") if running else None,
+        "mph": status.get("mph") if running else None,
+        "rate_hz": status.get("rate_hz"),
+        "logging": running and bool(status.get("logging")),
+        "best": best,
+        "recent": list(reversed(runs[-5:])),
+    }
+
+
 def collect():
     return {
         "time": int(time.time()),
@@ -352,6 +382,7 @@ def collect():
         "storage": storage_info(),
         "network": network_info(),
         "clips": clip_stats(),
+        "gps": gps_info(),
     }
 
 
