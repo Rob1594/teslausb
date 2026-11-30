@@ -188,3 +188,17 @@ def test_update_restarts_archiving_only_when_idle(tt, monkeypatch):
     assert tt.do_update() == 0
     assert ["systemctl", "restart", "teslausb"] not in calls
     assert "archive is running" in json.load(open(str(tt._tmp / "update.json")))["note"]
+
+
+def test_service_state_parsing(tmp_path, monkeypatch):
+    monkeypatch.setenv("TOOLS_SETUP_CONF", str(tmp_path / "none.conf"))
+    loader = importlib.machinery.SourceFileLoader("tt2", SCRIPT)
+    spec = importlib.util.spec_from_loader("tt2", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    replies = {"is-active": "inactive\n(exit 3)\n",
+               "is-enabled": "Failed to get unit file state for x.service: No such file\n(exit 1)\n"}
+    monkeypatch.setattr(mod, "run", lambda cmd, timeout=15: replies[cmd[1]])
+    assert mod.service_state("x") == {"active": "inactive", "enabled": "not-installed"}
+    replies.update({"is-active": "active\n", "is-enabled": "enabled\n"})
+    assert mod.service_state("x") == {"active": "active", "enabled": "enabled"}

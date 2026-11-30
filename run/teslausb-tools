@@ -97,10 +97,16 @@ def read_json(path, default=None):
 
 
 def service_state(unit):
-    active = run(["systemctl", "is-active", unit], 5).strip().splitlines()
-    enabled = run(["systemctl", "is-enabled", unit], 5).strip().splitlines()
-    return {"active": active[-1] if active else "unknown",
-            "enabled": enabled[-1] if enabled else "unknown"}
+    """systemctl prints the state on its first line (and exits non-zero for
+    inactive or missing units, which run() appends as "(exit N)")."""
+    def first(cmd):
+        lines = run(cmd, 5).strip().splitlines()
+        word = lines[0].strip() if lines else ""
+        if not re.match(r"^[a-z-]+$", word):     # e.g. "Failed to get unit file state"
+            return "not-installed"
+        return word
+    return {"active": first(["systemctl", "is-active", unit]),
+            "enabled": first(["systemctl", "is-enabled", unit])}
 
 
 def redact_text(text):
