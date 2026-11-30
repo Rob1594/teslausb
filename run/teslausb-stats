@@ -30,6 +30,11 @@ RSYNC_LOG = os.environ.get("TESLAUSB_RSYNC_LOG", "/tmp/rsynclog")
 CLIPS_ROOT = os.environ.get("TESLAUSB_CLIPS_ROOT", "/mutable/TeslaCam")
 GPS_STATUS = os.environ.get("TESLAUSB_GPS_STATUS", "/tmp/gps_status.json")
 GPS_RUNS = os.environ.get("TESLAUSB_GPS_RUNS", "/mutable/gps_runs.json")
+SENSE_STATUS = os.environ.get("TESLAUSB_SENSE_STATUS", "/tmp/sense_status.json")
+SENSE_LAST_DRIVE = os.environ.get("TESLAUSB_SENSE_LAST_DRIVE", "/mutable/sense_last_drive.json")
+SENSE_RUN_PEAKS = os.environ.get("TESLAUSB_SENSE_RUN_PEAKS", "/mutable/sense_run_peaks.json")
+CABIN_ENV = os.environ.get("TESLAUSB_CABIN_ENV", "/mutable/cabin_env.json")
+DRIVE_MARKS = os.environ.get("TESLAUSB_DRIVE_MARKS", "/mutable/drive_marks.json")
 BACKINGFILES = os.environ.get("TESLAUSB_BACKINGFILES", "/backingfiles")
 CLIP_CACHE = "/tmp/teslausb-clipstats.json"
 CLIP_CACHE_SECONDS = 120
@@ -361,6 +366,12 @@ def gps_info(now=None):
         for key, secs in r["times"].items():
             if key not in best or secs < best[key]["secs"]:
                 best[key] = {"secs": secs, "start_utc": r.get("start_utc")}
+    run_peaks = read_json(SENSE_RUN_PEAKS) or {}
+    recent = []
+    for r in reversed(runs[-5:]):
+        r = dict(r)
+        r["peak_g"] = run_peaks.get(str(r.get("start")))
+        recent.append(r)
     return {
         "running": running,
         "present": status.get("present", True) if running else None,
@@ -371,7 +382,40 @@ def gps_info(now=None):
         "rate_hz": status.get("rate_hz"),
         "logging": running and bool(status.get("logging")),
         "best": best,
-        "recent": list(reversed(runs[-5:])),
+        "recent": recent,
+    }
+
+
+def sense_info(now=None):
+    """Sense HAT: live g, mount calibration, last drive's g-g plot, cabin."""
+    now = now or time.time()
+    status = read_json(SENSE_STATUS)
+    last = read_json(SENSE_LAST_DRIVE)
+    history = read_json(CABIN_ENV)
+    if status is None and last is None and history is None:
+        return None
+    status = status or {}
+    running = bool(status) and now - status.get("time", 0) < 10
+    if last:
+        gg = last.get("gg") or []
+        step = max(1, len(gg) // 600)
+        last = dict(last, gg=gg[::step])
+    marks = read_json(DRIVE_MARKS) or []
+    return {
+        "running": running,
+        "calibrated": bool(status.get("calibrated")),
+        "has_gravity": bool(status.get("has_gravity")),
+        "learning": status.get("learning", 0),
+        "logging": running and bool(status.get("logging")),
+        "lon_g": status.get("lon_g") if running else None,
+        "lat_g": status.get("lat_g") if running else None,
+        "peaks": status.get("peaks") if running else None,
+        "env": status.get("env") if running else None,
+        "mode": status.get("mode"),
+        "last_drive": last,
+        "env_history": (history or [])[-288:],
+        "marks": len(marks),
+        "last_mark": marks[-1]["time"] if marks else None,
     }
 
 
@@ -384,6 +428,7 @@ def collect():
         "network": network_info(),
         "clips": clip_stats(),
         "gps": gps_info(),
+        "sense": sense_info(),
     }
 
 

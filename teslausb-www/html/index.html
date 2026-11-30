@@ -1113,6 +1113,14 @@ input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accen
         <div class="card-head"><h2>Wi-Fi</h2></div>
         <div id="dash-network"></div>
       </section>
+      <section class="card" id="dash-motion-card" hidden>
+        <div class="card-head"><h2>Motion</h2><span class="badge" id="dash-motion-state"></span></div>
+        <div id="dash-motion"></div>
+      </section>
+      <section class="card" id="dash-cabin-card" hidden>
+        <div class="card-head"><h2>Cabin</h2><span class="muted small">at the Pi</span></div>
+        <div id="dash-cabin"></div>
+      </section>
       <section class="card card-wide" id="dash-gps-card" hidden>
         <div class="card-head"><h2>GPS &amp; launches</h2><span class="badge" id="dash-gps-state"></span></div>
         <div id="dash-gps"></div>
@@ -3662,18 +3670,117 @@ function renderGps(g) {
   const recent = g.recent || [];
   if (recent.length) {
     html += '<table class="cliptable" style="margin-top:10px"><thead><tr><th>Launch</th>' +
-      keys.map(function(k) { return '<th class="n">' + k + '</th>'; }).join("") +
-      '<th class="n">Peak</th></tr></thead><tbody>';
+      keys.map(function(k) { return '<th class="n">' + k + ' s</th>'; }).join("") +
+      '<th class="n">Top mph</th><th class="n">Max g</th></tr></thead><tbody>';
     recent.forEach(function(r) {
       html += '<tr><td>' + esc(fmtRunTime(r.start_utc)) + '</td>' +
-        keys.map(function(k) { return '<td class="n">' + (r.times[k] ? r.times[k].toFixed(2) + " s" : "–") + '</td>'; }).join("") +
-        '<td class="n">' + esc(String(r.peak_mph)) + ' mph</td></tr>';
+        keys.map(function(k) { return '<td class="n">' + (r.times[k] ? r.times[k].toFixed(2) : "–") + '</td>'; }).join("") +
+        '<td class="n">' + esc(String(Math.round(r.peak_mph))) + '</td>' +
+        '<td class="n">' + (typeof r.peak_g === "number" ? r.peak_g.toFixed(2) : "–") + '</td></tr>';
     });
     html += '</tbody></table>';
   } else {
     html += '<div class="muted" style="margin-top:10px">No launches recorded yet. Times are measured from a full stop.</div>';
   }
   document.getElementById("dash-gps").innerHTML = html;
+}
+
+function fmtG(v) { return typeof v === "number" ? v.toFixed(2) + " g" : "–"; }
+
+// g-g plot: x = lateral (left turn plots right, like the force you feel),
+// y = longitudinal (braking up, accelerating down). Rings at 0.5 and 1 g.
+function ggSvg(points, live) {
+  const R = 1.2, W = 220, c = W / 2, k = (W / 2 - 8) / R;
+  let svg = '<svg viewBox="0 0 ' + W + ' ' + W + '" width="100%" style="max-width:260px;display:block;margin:8px auto" role="img" aria-label="g-g plot">';
+  [0.5, 1.0].forEach(function(r) {
+    svg += '<circle cx="' + c + '" cy="' + c + '" r="' + (r * k) + '" fill="none" stroke="var(--border)" stroke-dasharray="3 3"/>' +
+           '<text x="' + (c + 3) + '" y="' + (c - r * k + 11) + '" font-size="9" fill="var(--muted)">' + r + ' g</text>';
+  });
+  svg += '<line x1="8" y1="' + c + '" x2="' + (W - 8) + '" y2="' + c + '" stroke="var(--border)"/>' +
+         '<line x1="' + c + '" y1="8" x2="' + c + '" y2="' + (W - 8) + '" stroke="var(--border)"/>' +
+         '<text x="' + c + '" y="18" font-size="9" fill="var(--muted)" text-anchor="middle">brake</text>' +
+         '<text x="' + c + '" y="' + (W - 10) + '" font-size="9" fill="var(--muted)" text-anchor="middle">accel</text>';
+  (points || []).forEach(function(p) {
+    const x = c - p[1] * k, y = c + p[0] * k;
+    svg += '<circle cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="1.6" fill="var(--accent)" fill-opacity="0.35"/>';
+  });
+  if (live && typeof live[0] === "number") {
+    svg += '<circle cx="' + (c - live[1] * k).toFixed(1) + '" cy="' + (c + live[0] * k).toFixed(1) + '" r="5" fill="#16a34a"/>';
+  }
+  return svg + '</svg>';
+}
+
+function sparkSvg(values, color) {
+  const pts = values.filter(function(v) { return typeof v === "number"; });
+  if (pts.length < 2) return "";
+  const W = 260, H = 40;
+  let lo = Math.min.apply(null, pts), hi = Math.max.apply(null, pts);
+  if (hi - lo < 1) { hi += 0.5; lo -= 0.5; }
+  const step = W / (values.length - 1);
+  let d = "";
+  values.forEach(function(v, i) {
+    if (typeof v !== "number") return;
+    d += (d ? "L" : "M") + (i * step).toFixed(1) + "," + (H - 2 - (v - lo) / (hi - lo) * (H - 4)).toFixed(1);
+  });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" height="' + H + '" preserveAspectRatio="none" style="display:block">' +
+         '<path d="' + d + '" fill="none" stroke="' + color + '" stroke-width="1.5"/></svg>';
+}
+
+function renderSense(m) {
+  const card = document.getElementById("dash-motion-card");
+  const cabin = document.getElementById("dash-cabin-card");
+  if (!m) { card.hidden = true; cabin.hidden = true; return; }
+  card.hidden = false;
+  const badge = document.getElementById("dash-motion-state");
+  if (!m.running) { badge.textContent = "Logger stopped"; badge.className = "badge bad"; }
+  else if (m.logging) { badge.textContent = "Recording drive"; badge.className = "badge ok"; }
+  else if (m.calibrated) { badge.textContent = "Ready"; badge.className = "badge ok"; }
+  else { badge.textContent = "Learning mount"; badge.className = "badge warn"; }
+
+  let html = "";
+  if (m.running) {
+    html += kv("Accel / brake", fmtG(m.lon_g)) + kv("Cornering", fmtG(typeof m.lat_g === "number" ? Math.abs(m.lat_g) : null) +
+            (typeof m.lat_g === "number" && Math.abs(m.lat_g) >= 0.05 ? (m.lat_g > 0 ? " left" : " right") : ""));
+  }
+  if (!m.calibrated) {
+    const pct = Math.round((m.learning || 0) * 100);
+    html += '<div class="metric"><div class="metric-row"><span>Learning how the Pi is mounted</span><span class="v">' + pct + '%</span></div>' +
+            bar(pct, "warn") + '</div><div class="muted small">' +
+            (m.has_gravity ? "Knows which way is down. A few firm accelerations or stops will teach it which way is forward."
+                           : "Waiting for the car to sit still for a moment.") + '</div>';
+  }
+  const d = m.logging && m.peaks ? {peaks: m.peaks, gg: null} : m.last_drive;
+  if (d && d.peaks) {
+    html += '<div class="muted small" style="margin-top:10px">' + (m.logging ? "This drive" : "Last drive") + '</div>' +
+            kv("Launch", fmtG(d.peaks.launch)) + kv("Braking", fmtG(d.peaks.brake)) +
+            kv("Cornering", fmtG(Math.max(d.peaks.left || 0, d.peaks.right || 0)));
+  }
+  if (m.last_drive && m.last_drive.gg && m.last_drive.gg.length) {
+    html += ggSvg(m.last_drive.gg, [m.lon_g, m.lat_g]);
+  } else if (m.running && typeof m.lon_g === "number") {
+    html += ggSvg([], [m.lon_g, m.lat_g]);
+  }
+  if (m.marks) html += kv("Marked moments", String(m.marks) + (m.last_mark ? " · last " + esc(fmtRunTime(new Date(m.last_mark * 1000).toISOString())) : ""));
+  document.getElementById("dash-motion").innerHTML = html;
+
+  const e = m.env, hist = m.env_history || [];
+  if (!e && !hist.length) { cabin.hidden = true; return; }
+  cabin.hidden = false;
+  let ch = "";
+  if (e) {
+    const f = function(c) { return typeof c === "number" ? c.toFixed(1) + " °C · " + (c * 9 / 5 + 32).toFixed(0) + " °F" : "–"; };
+    ch += kv("Temperature", f(e.temp_c)) + kv("Humidity", typeof e.humidity === "number" ? e.humidity.toFixed(0) + " %" : "–") +
+          kv("Pressure", typeof e.pressure_hpa === "number" ? e.pressure_hpa.toFixed(1) + " hPa" : "–") +
+          kv("Pi CPU", f(e.cpu_c));
+  }
+  if (hist.length > 1) {
+    const temps = hist.map(function(h) { return h[1]; });
+    const hi = Math.max.apply(null, temps.filter(function(v) { return typeof v === "number"; }));
+    ch += '<div class="muted small" style="margin-top:10px">Temperature, last ' +
+          Math.round((hist[hist.length - 1][0] - hist[0][0]) / 3600) + ' h (high ' + hi.toFixed(1) + ' °C)</div>' +
+          sparkSvg(temps, "var(--accent)");
+  }
+  document.getElementById("dash-cabin").innerHTML = ch;
 }
 
 var dashBusy = false;
@@ -3689,6 +3796,7 @@ function refreshDashboard() {
       renderNetwork(d.network);
       renderClips(d.clips || {}, d.time);
       renderGps(d.gps);
+      renderSense(d.sense);
     })
     .catch(function() {
       const badge = document.getElementById("dash-state");

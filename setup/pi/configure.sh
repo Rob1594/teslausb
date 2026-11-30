@@ -372,7 +372,16 @@ function check_and_install_gps_logger () {
   DEBIAN_FRONTEND=noninteractive apt-get -y --force-yes install python3-serial
   copy_script run/gps-logger "$install_path"
 
-  # The GPS HAT talks on the GPIO UART (pins 8/10) and needs the full PL011
+  # A USB GPS (GPS_DEVICE=usb or a /dev/tty* path) needs nothing else.
+  case "${GPS_DEVICE:-auto}" in
+    auto|/dev/serial0|/dev/ttyAMA0) ;;
+    *)
+      install_gps_logger_service
+      return 0
+      ;;
+  esac
+
+  # A GPS HAT talks on the GPIO UART (pins 8/10) and needs the full PL011
   # UART, which Bluetooth normally has. If the Tesla BLE feature is in use,
   # move Bluetooth to the mini UART; otherwise turn Bluetooth off.
   # Also stop the kernel using the UART as a serial console.
@@ -396,7 +405,15 @@ function check_and_install_gps_logger () {
   then
     systemctl disable hciuart &> /dev/null || true
   fi
+  install_gps_logger_service
+}
 
+function install_gps_logger_service () {
+  local env_line=""
+  if [ -n "${GPS_DEVICE:-}" ]
+  then
+    env_line="Environment=GPS_DEVICE=$GPS_DEVICE"
+  fi
   cat << EOF > /lib/systemd/system/gps-logger.service
 [Unit]
 Description=TeslaUSB GPS drive logger
@@ -408,12 +425,67 @@ Type=simple
 ExecStart=/usr/bin/python3 /root/bin/gps-logger run
 Restart=always
 RestartSec=10
+$env_line
 
 [Install]
 WantedBy=multi-user.target
 EOF
   systemctl enable gps-logger.service
   log_progress "GPS logger enabled (takes effect after reboot)"
+}
+
+function check_and_install_sense_hat () {
+  local install_path="$1"
+
+  if [ "${SENSE_HAT:-false}" != "true" ]
+  then
+    systemctl disable sensehat-logger.service &> /dev/null || true
+    return 0
+  fi
+  if [[ -n "${SENSE_LED_ROTATION:-}" && ! "$SENSE_LED_ROTATION" =~ ^(0|90|180|270)$ ]]
+  then
+    log_progress "STOP: SENSE_LED_ROTATION must be 0, 90, 180 or 270."
+    exit 1
+  fi
+
+  log_progress "Installing Sense HAT logger"
+  DEBIAN_FRONTEND=noninteractive apt-get -y --force-yes install python3-smbus i2c-tools
+  copy_script run/sensehat-logger "$install_path"
+
+  local bootdir
+  bootdir=$(readlink -f /teslausb)
+  if ! grep -q '^dtparam=i2c_arm=on' "$bootdir/config.txt"
+  then
+    echo "dtparam=i2c_arm=on" >> "$bootdir/config.txt"
+  fi
+  if ! grep -q '^dtparam=i2c_arm_baudrate=' "$bootdir/config.txt"
+  then
+    # 400 kHz leaves room for 119 Hz motion samples plus the LED matrix
+    echo "dtparam=i2c_arm_baudrate=400000" >> "$bootdir/config.txt"
+  fi
+  if ! grep -q '^i2c-dev' /etc/modules
+  then
+    echo "i2c-dev" >> /etc/modules
+  fi
+
+  cat << EOF > /lib/systemd/system/sensehat-logger.service
+[Unit]
+Description=TeslaUSB Sense HAT logger
+After=mutable.mount
+Requires=mutable.mount
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /root/bin/sensehat-logger run
+Restart=always
+RestartSec=10
+Environment=SENSE_LED_ROTATION=${SENSE_LED_ROTATION:-0}
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl enable sensehat-logger.service
+  log_progress "Sense HAT logger enabled (takes effect after reboot)"
 }
 
 function install_archive_scripts () {
@@ -870,6 +942,7 @@ log_progress "Using archive module: $archive_module"
 install_archive_scripts /root/bin "$archive_module"
 /tmp/verify-and-configure-archive.sh
 check_and_install_gps_logger /root/bin
+check_and_install_sense_hat /root/bin
 
 systemctl disable teslausb.service || true
 

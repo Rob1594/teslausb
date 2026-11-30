@@ -118,7 +118,7 @@ def test_clip_stats_counts_and_skips_dangling(ts, tmp_path):
 
 def test_collect_runs_without_pi_hardware(ts):
     data = ts.collect()
-    assert set(data) == {"time", "archive", "system", "storage", "network", "clips", "gps"}
+    assert set(data) == {"time", "archive", "system", "storage", "network", "clips", "gps", "sense"}
     json.dumps(data)
 
 
@@ -163,3 +163,36 @@ def test_gps_best_and_recent_runs(ts, monkeypatch):
     # stale status file: logger not running
     g = ts.gps_info(now + 60)
     assert not g["running"] and not g["fix"] and g["sats"] is None
+
+
+def test_sense_absent_and_present(ts, monkeypatch):
+    for name in ("SENSE_STATUS", "SENSE_LAST_DRIVE", "CABIN_ENV", "SENSE_RUN_PEAKS", "DRIVE_MARKS"):
+        monkeypatch.setattr(ts, name, str(ts._tmp / ("missing-" + name)))
+    assert ts.sense_info() is None
+    now = 1796000000
+    status = ts._tmp / "sense.json"
+    status.write_text(json.dumps({"time": now - 1, "calibrated": True, "has_gravity": True,
+                                  "learning": 1.0, "logging": False, "lon_g": 0.1, "lat_g": -0.2,
+                                  "env": {"temp_c": 30.1}}))
+    last = ts._tmp / "last.json"
+    last.write_text(json.dumps({"peaks": {"launch": 0.6}, "gg": [[0.1, 0.0]] * 2000}))
+    monkeypatch.setattr(ts, "SENSE_STATUS", str(status))
+    monkeypatch.setattr(ts, "SENSE_LAST_DRIVE", str(last))
+    m = ts.sense_info(now)
+    assert m["running"] and m["calibrated"] and m["env"]["temp_c"] == 30.1
+    assert len(m["last_drive"]["gg"]) <= 1000 and m["marks"] == 0
+    assert not ts.sense_info(now + 60)["running"]
+
+
+def test_gps_recent_runs_get_peak_g(ts, monkeypatch):
+    now = 1796000000
+    status = ts._tmp / "gps.json"
+    status.write_text(json.dumps({"time": now, "fix": True}))
+    runs = ts._tmp / "runs.json"
+    runs.write_text(json.dumps([{"start": 123.5, "times": {"0-60": 4.0}, "peak_mph": 62}]))
+    peaks = ts._tmp / "peaks.json"
+    peaks.write_text(json.dumps({"123.5": 0.81}))
+    monkeypatch.setattr(ts, "GPS_STATUS", str(status))
+    monkeypatch.setattr(ts, "GPS_RUNS", str(runs))
+    monkeypatch.setattr(ts, "SENSE_RUN_PEAKS", str(peaks))
+    assert ts.gps_info(now)["recent"][0]["peak_g"] == 0.81

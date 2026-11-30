@@ -512,6 +512,18 @@ export TEMPERATURE_POSTARCHIVE=true
 # Adafruit Ultimate GPS Pi HAT). Logs each drive at 10 updates/second to
 # /mutable/GPSLogs, times 0-30/0-60/0-100 mph launches from a stop, sets the
 # clock from GPS, and archives the logs to a GPSLogs folder on the archive
-# share. Needs the GPIO UART, so Bluetooth is turned off (or moved to the
-# mini UART if TESLA_BLE_VIN is set).
+# share. A GPS HAT needs the GPIO UART, so Bluetooth is turned off (or
+# moved to the mini UART if TESLA_BLE_VIN is set). For a USB GPS (e.g.
+# Adafruit Ultimate GPS USB) set GPS_DEVICE=usb and Bluetooth is left alone.
 #export GPS_LOGGER=true
+#export GPS_DEVICE=usb
+
+# Raspberry Pi Sense HAT: logs g-forces per drive (launch, braking and
+# cornering, with a g-g plot on the Dashboard), cabin temperature/humidity/
+# pressure, shows a g-ball or your last launch time on the LEDs, and uses the
+# joystick (press = mark the moment, left/right = display mode,
+# up/down = brightness). It learns how the Pi is mounted by itself; with a
+# GPS that takes a few accelerations/brakes, without GPS a few launches.
+# SENSE_LED_ROTATION (0/90/180/270) turns the display to match the mount.
+#export SENSE_HAT=true
+#export SENSE_LED_ROTATION=0
