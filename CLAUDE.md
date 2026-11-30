@@ -18,6 +18,8 @@ the Pi snapshots that image and archives clips to a server when it's on Wi-Fi.
 | `run/<module>_archive/archive-clips.sh` | `/root/bin/` | Copies the file list with rsync. CIFS/NFS use `--partial --append-verify` so interrupted copies resume |
 | `run/wifi-manager` | `/root/bin/` | Python. Wi-Fi networks for the web UI (wpa_supplicant and NetworkManager) |
 | `run/teslausb-stats` | `/root/bin/` | Python. JSON for the Dashboard: archive progress/ETA, system, storage, Wi-Fi, clip sizes |
+| `run/gps-logger` | `/root/bin/` | Python, `gps-logger.service` when `GPS_LOGGER=true`. USB GPS or GPS HAT on the UART: drive CSVs in `/mutable/GPSLogs`, 0-30/60/100 timing, clock from GPS. Status `/tmp/gps_status.json` |
+| `run/sensehat-logger` | `/root/bin/` | Python, `sensehat-logger.service` when `SENSE_HAT=true`. Sense HAT over I2C (smbus): g-forces with self-learned mount orientation (`-imu.csv` per drive), cabin env, LED matrix, joystick. Status `/tmp/sense_status.json` |
 | `teslausb-www/html/` | `/var/www/html/` | Web UI. `index.html` is one big page; tabs are radio buttons `#tab1..#tab9` (tab9 = Dashboard, default) |
 | `teslausb-www/html/cgi-bin/*.sh` | `/var/www/html/cgi-bin/` | CGI via nginx + fcgiwrap, run as `www-data`, which has passwordless sudo |
 
@@ -63,6 +65,12 @@ and check it in a headless browser at desktop (1280px) and phone (390px) widths.
 
 Verify after deploying: Dashboard loads, `sudo /root/bin/teslausb-stats | head`,
 and the Archiveloop log shows no errors.
+
+## Test Pi
+
+`teslausb-test` (Pi 4, on the desk) is the sandbox: deploy here first. It has
+`GPS_LOGGER=true`, `GPS_DEVICE=usb`, `SENSE_HAT=true` and a Sense HAT fitted.
+Keep the Sense HAT's I2C bus at the default 100 kHz (400 kHz glitches).
 
 ## Car / Tesla specifics
 
