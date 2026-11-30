@@ -289,3 +289,24 @@ def test_live_file_before_and_after_learning(sh):
     logger.write_live(t + 3)
     live = json.load(open(str(sh._tmp / "live.json")))
     assert live["lon_g"] == pytest.approx(0.3, abs=0.01) and 0 <= live["heading_deg"] < 360
+
+
+def test_web_commands(sh, monkeypatch):
+    cmd = sh._tmp / "cmd.json"
+    monkeypatch.setattr(sh, "CMD_FILE", str(cmd))
+    logger = sh.Logger(FakeHat())
+    assert logger.handle_command(1.0) is None
+    cmd.write_text(json.dumps({"action": "set", "mode": "status", "brightness": 4}))
+    assert logger.handle_command(1.0) == "set" and not cmd.exists()
+    assert logger.settings["mode"] == "status" and logger.settings["brightness"] == 4
+    cmd.write_text(json.dumps({"action": "set", "mode": "disco", "brightness": 99}))
+    logger.handle_command(2.0)
+    assert logger.settings == {"mode": "status", "brightness": 4}
+    cmd.write_text(json.dumps({"action": "test"}))
+    logger.handle_command(3.0)
+    assert logger.render(4.0) != logger.render(4.6)      # pattern moves
+    logger.orient.set_gravity(car_to_sensor(0, 0))
+    cmd.write_text(json.dumps({"action": "reset_mount"}))
+    logger.handle_command(10.0)
+    assert logger.orient.up is None
+    assert json.load(open(str(sh._tmp / "calib.json")))["up"] is None

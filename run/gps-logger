@@ -37,6 +37,7 @@ import time
 DEVICE = os.environ.get("GPS_DEVICE", "auto")
 LOG_DIR = os.environ.get("GPS_LOG_DIR", "/mutable/GPSLogs")
 STATUS_FILE = os.environ.get("GPS_STATUS_FILE", "/tmp/gps_status.json")
+SATS_FILE = os.environ.get("GPS_SATS_FILE", "/tmp/gps_sats.json")
 RUNS_FILE = os.environ.get("GPS_RUNS_FILE", "/mutable/gps_runs.json")
 RATE_HZ = int(os.environ.get("GPS_RATE_HZ", "10"))
 SET_CLOCK = os.environ.get("GPS_SET_CLOCK", "true") == "true"
@@ -56,6 +57,11 @@ CSV_FIELDS = ["time_utc", "epoch", "lat", "lon", "mph", "course",
 
 
 # ---------------------------------------------------------------- NMEA
+
+SYSTEMS = {"GP": "GPS", "GL": "GLONASS", "GA": "Galileo", "GB": "BeiDou",
+           "BD": "BeiDou", "GQ": "QZSS", "GN": "GNSS"}
+# $PGTOP,11,x (MediaTek antenna advisor)
+ANTENNA = {"1": "external, shorted", "2": "internal", "3": "external"}
 
 def nmea_checksum(body):
     value = 0
@@ -123,6 +129,23 @@ def parse_sentence(line):
         }
         result["epoch"] = nmea_epoch(fields[9], fields[1])
         return result
+    if kind == "GSV" and len(fields) >= 4:
+        sats = []
+        for i in range(4, len(fields) - 3, 4):
+            prn = _int(fields[i])
+            if prn is None:
+                continue
+            sats.append({"prn": prn, "elev": _int(fields[i + 1]),
+                         "az": _int(fields[i + 2]), "snr": _int(fields[i + 3])})
+        return {"type": "GSV", "system": SYSTEMS.get(fields[0][:2], fields[0][:2]),
+                "total": _int(fields[1]) or 1, "num": _int(fields[2]) or 1,
+                "in_view": _int(fields[3]) or 0, "sats": sats}
+    if kind == "GSA" and len(fields) >= 15:
+        return {"type": "GSA", "system": SYSTEMS.get(fields[0][:2], fields[0][:2]),
+                "mode": _int(fields[2]) or 1,
+                "used": [_int(f) for f in fields[3:15] if _int(f) is not None]}
+    if fields[0] == "PGTOP" and len(fields) >= 3:
+        return {"type": "ANT", "antenna": ANTENNA.get(fields[2], "unknown")}
     if kind == "GGA" and len(fields) >= 10:
         return {
             "type": "GGA",
@@ -155,6 +178,51 @@ def nmea_epoch(date, hms):
 def iso_utc(epoch):
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(epoch)) + \
         ".%03dZ" % int(round((epoch % 1) * 1000) % 1000)
+
+
+# ---------------------------------------------------------------- sky view
+
+class SkyView(object):
+    """Satellites in view per system (from GSV), which ones the fix uses
+    (GSA) and the antenna in use (PGTOP)."""
+
+    def __init__(self):
+        self.systems = {}     # system -> {"time", "in_view", "sats"}
+        self.pending = {}     # system -> sats from the GSV group in progress
+        self.used = {}        # system -> (time, [prn])
+        self.antenna = None
+
+    def feed(self, msg, now=None):
+        now = time.time() if now is None else now
+        if msg["type"] == "ANT":
+            self.antenna = msg["antenna"]
+        elif msg["type"] == "GSA":
+            self.used[msg["system"]] = (now, msg["used"])
+        elif msg["type"] == "GSV":
+            system = msg["system"]
+            if msg["num"] == 1:
+                self.pending[system] = []
+            self.pending.setdefault(system, []).extend(msg["sats"])
+            if msg["num"] >= msg["total"]:
+                self.systems[system] = {"time": now, "in_view": msg["in_view"],
+                                        "sats": self.pending.pop(system, [])}
+
+    def snapshot(self, now, fix_state, rate_hz):
+        used = set()
+        for system, (t, prns) in self.used.items():
+            if now - t < 5:
+                used.update(prns)
+        sats = []
+        for system, group in sorted(self.systems.items()):
+            if now - group["time"] > 10:
+                continue
+            for sat in group["sats"]:
+                entry = dict(sat, system=system, used=sat["prn"] in used)
+                sats.append(entry)
+        sats.sort(key=lambda x: (-(x["snr"] or 0), x["system"], x["prn"]))
+        return {"time": round(now, 1), "fix": fix_state["fix"], "hdop": fix_state["hdop"],
+                "used_count": fix_state["sats"], "antenna": self.antenna,
+                "rate_hz": rate_hz, "sats": sats}
 
 
 # ---------------------------------------------------------------- runs
@@ -392,8 +460,11 @@ def open_gps(device):
             if not talking(port):
                 raise IOError("GPS stopped talking after the baud change")
             return port, 1
-    # RMC + GGA only, then the update rate
-    port.write(pmtk("PMTK314,0,1,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0").encode())
+    # RMC + GGA every fix; GSA + GSV (satellites) every 5th fix (2 per second
+    # at 10 Hz); then antenna status and the update rate
+    port.write(pmtk("PMTK314,0,1,0,1,5,5,0,0,0,0,0,0,0,0,0,0,0,0,0").encode())
+    time.sleep(0.1)
+    port.write(pmtk("PGCMD,33,1").encode())
     time.sleep(0.1)
     port.write(pmtk("PMTK220,%d" % int(1000 / RATE_HZ)).encode())
     port.flush()
@@ -437,6 +508,7 @@ def run():
     last_status = 0
     last_run = (read_json(RUNS_FILE, []) or [None])[-1]
     fix_state = {"fix": False, "sats": 0, "hdop": None, "mph": 0.0}
+    sky = SkyView()
     try:
         last_good = time.time()
         while True:
@@ -449,6 +521,9 @@ def run():
                     raise IOError("no valid GPS data for 10 seconds")
                 continue
             last_good = time.time()
+            if msg["type"] in ("GSV", "GSA", "ANT"):
+                sky.feed(msg)
+                continue
             if msg["type"] == "GGA":
                 gga = msg
                 fix_state["sats"] = msg["sats"]
@@ -489,6 +564,7 @@ def run():
                         finished["peak_mph"]))
             now = time.time()
             if now - last_status >= 1:
+                write_json(SATS_FILE, sky.snapshot(now, fix_state, rate_hz))
                 drive.flush()
                 write_json(STATUS_FILE, {
                     "time": int(now), "present": True, "device": device,

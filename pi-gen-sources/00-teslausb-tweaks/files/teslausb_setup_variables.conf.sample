@@ -527,3 +527,8 @@ export TEMPERATURE_POSTARCHIVE=true
 # SENSE_LED_ROTATION (0/90/180/270) turns the display to match the mount.
 #export SENSE_HAT=true
 #export SENSE_LED_ROTATION=0
+
+# The Tools tab's maintenance actions (restart services, update from GitHub,
+# support bundle, shutdown, Sense HAT controls) need the web login
+# (WEB_USERNAME/WEB_PASSWORD). Set this to allow them without a login.
+#export TOOLS_ALLOW_NO_AUTH=true

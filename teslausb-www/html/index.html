@@ -1006,6 +1006,24 @@ input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accen
   min-width: 0;
 }
 .card-wide { grid-column: 1 / -1; }
+.tools-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 16px;
+  margin: 18px 0 8px;
+}
+.gps-top { display: grid; grid-template-columns: minmax(160px, 220px) 1fr; gap: 16px; align-items: center; }
+@media (max-width: 600px) { .gps-top { grid-template-columns: 1fr; } }
+.tools-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 6px; }
+.seg { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.seg .btn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.svc { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid #f1f2f4; font-size: 13.5px; }
+.svc:first-child { border-top: none; }
+.svc .name { flex: 1; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); display: inline-block; }
+.dot.ok { background: var(--ok); }
+.dot.bad { background: var(--bad); }
+.svc .btn { padding: 4px 10px; font-size: 12.5px; }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
 .card h2 { font-size: 15px; font-weight: 600; margin: 0; }
 .stats.last { border-top: 1px solid #f1f2f4; padding-top: 12px; }
@@ -1060,7 +1078,7 @@ input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accen
   <input class="tabradiobtn" type="radio" name="tabs" id="tab1">
   <input class="tabradiobtn" type="radio" name="tabs" id="tab2">
   <input class="tabradiobtn" type="radio" name="tabs" id="tab3">
-  <input class="tabradiobtn" type="radio" name="tabs" id="tab4">
+  <input class="tabradiobtn" type="radio" name="tabs" id="tab4" onchange="loadTools();">
   <input class="tabradiobtn" type="radio" name="tabs" id="tab5">
   <input class="tabradiobtn" type="radio" name="tabs" id="tab6">
   <input class="tabradiobtn" type="radio" name="tabs" id="tab7">
@@ -1071,7 +1089,7 @@ input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accen
     <label for="tab1" class="tablabel tablabel1">Diagnostics</label>
     <label for="tab2" class="tablabel tablabel2">Archiveloop log</label>
     <label for="tab3" class="tablabel tablabel3">Setup log</label>
-    <label for="tab4" class="tablabel tablabel4">Tools</label>
+    <label for="tab4" class="tablabel tablabel4" onclick="loadTools();">Tools</label>
     <label for="tab5" class="tablabel tablabel5">Recordings</label>
     <label for="tab6" class="tablabel tablabel6">Files</label>
     <label for="tab7" class="tablabel tablabel7">Viewer</label>
@@ -1227,6 +1245,48 @@ input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accen
         </div>
       <p>
       <button class="group2" id="rebootbutton" onclick="rebootfunc(this);">Restart Raspberry Pi</button><span id="reboottext" style="padding-left:20px;"></span>
+
+      <div class="tools-grid">
+        <section class="card card-wide" id="tools-gps-card">
+          <div class="card-head"><h2>GPS signal</h2><span class="badge" id="tools-gps-state">Loading...</span></div>
+          <div id="tools-gps"></div>
+        </section>
+        <section class="card" id="tools-sense-card" hidden>
+          <div class="card-head"><h2>Sense HAT</h2><a href="sensors.html" class="small">Live sensors &rarr;</a></div>
+          <div class="muted small">LED display</div>
+          <div class="seg" id="tools-sense-modes">
+            <button class="btn" data-mode="gball" onclick="senseSet({mode: 'gball'});">g-ball</button>
+            <button class="btn" data-mode="run" onclick="senseSet({mode: 'run'});">Launch time</button>
+            <button class="btn" data-mode="status" onclick="senseSet({mode: 'status'});">Status</button>
+            <button class="btn" data-mode="off" onclick="senseSet({mode: 'off'});">Off</button>
+          </div>
+          <div class="metric-row" style="margin-top:12px"><span>Brightness</span><span class="v" id="tools-sense-bright-v">&ndash;</span></div>
+          <input type="range" min="0" max="5" step="1" id="tools-sense-bright" style="width:100%"
+                 onchange="senseSet({brightness: parseInt(this.value, 10)});">
+          <div class="tools-row">
+            <button class="btn" onclick="senseAction('test', this);">Test LEDs</button>
+            <button class="btn" onclick="senseAction('mark', this);">Mark moment</button>
+            <button class="btn" id="tools-reset-mount" onclick="senseResetMount(this);">Reset mount</button>
+          </div>
+          <div class="muted small" id="tools-sense-msg">Reset the mount after moving the Pi to a new spot; it relearns down and forward by itself.</div>
+        </section>
+        <section class="card" id="tools-maint-card">
+          <div class="card-head"><h2>Maintenance</h2><span class="badge" id="tools-auth"></span></div>
+          <div id="tools-services"></div>
+          <div class="muted small" style="margin-top:12px">Software</div>
+          <div id="tools-version"></div>
+          <div class="tools-row">
+            <button class="btn" id="tools-check" onclick="toolsCheckUpdate(this);">Check for updates</button>
+            <button class="btn btn-primary" id="tools-update" onclick="toolsUpdate(this);" hidden>Install update</button>
+          </div>
+          <div class="muted small" id="tools-update-msg"></div>
+          <div class="tools-row" style="margin-top:12px">
+            <button class="btn" id="tools-bundle" onclick="toolsBundle(this);">Download support bundle</button>
+            <button class="btn" id="tools-shutdown" onclick="toolsShutdown(this);">Shut down safely</button>
+          </div>
+          <div class="muted small" id="tools-msg"></div>
+        </section>
+      </div>
     </div>
   </div>
 
@@ -3782,6 +3842,286 @@ function renderSense(m) {
   }
   document.getElementById("dash-cabin").innerHTML = ch;
 }
+
+// ---------------------------------------------------------------- Tools tab
+
+var toolsState = null;
+
+function toolsPost(body) {
+  return fetch("cgi-bin/tools.sh", {
+    method: "POST",
+    headers: {"Content-Type": "application/json", "X-Requested-With": "teslausb"},
+    body: JSON.stringify(body)
+  }).then(function(r) {
+    return r.json().then(function(data) { return {ok: r.ok, data: data}; },
+                         function() { return {ok: false, data: {error: "Unexpected reply (" + r.status + ")."}}; });
+  });
+}
+
+function toolsMsg(id, text, bad) {
+  const el = document.getElementById(id);
+  el.textContent = text || "";
+  el.style.color = bad ? "var(--bad)" : "";
+}
+
+function confirmClick(button, label, again) {
+  if (!button.dataset.confirm) {
+    button.dataset.confirm = "1";
+    button.dataset.label = label;
+    button.textContent = again;
+    setTimeout(function() { delete button.dataset.confirm; button.textContent = label; }, 5000);
+    return false;
+  }
+  delete button.dataset.confirm;
+  button.textContent = label;
+  return true;
+}
+
+function loadTools() {
+  fetch("cgi-bin/tools.sh", {cache: "no-store"})
+    .then(function(r) { return r.json(); })
+    .then(renderTools)
+    .catch(function() { toolsMsg("tools-msg", "Couldn't load tool status.", true); });
+  refreshSats();
+  refreshSenseControls();
+}
+
+function renderTools(t) {
+  toolsState = t;
+  const auth = document.getElementById("tools-auth");
+  auth.textContent = t.can_edit ? "" : "Needs web login";
+  auth.className = t.can_edit ? "badge" : "badge warn";
+  auth.hidden = !!t.can_edit;
+  const names = {archive: "Archiving (archiveloop)", gps: "GPS logger", sense: "Sense HAT logger"};
+  let html = "";
+  ["archive", "gps", "sense"].forEach(function(k) {
+    const s = (t.services || {})[k] || {};
+    if (k !== "archive" && s.enabled !== "enabled" && s.active !== "active") return;
+    const ok = s.active === "active";
+    html += '<div class="svc"><span class="dot ' + (ok ? "ok" : "bad") + '"></span><span class="name">' + esc(names[k]) +
+            ' <span class="muted small">' + esc(s.active || "?") + '</span></span>' +
+            '<button class="btn" ' + (t.can_edit ? "" : "disabled ") + 'onclick="toolsRestart(\'' + k + '\', this);">Restart</button></div>';
+  });
+  document.getElementById("tools-services").innerHTML = html;
+  const v = t.version || {};
+  const inst = v.installed;
+  document.getElementById("tools-version").innerHTML =
+    kv("Source", esc(v.repo + " / " + v.branch)) +
+    kv("Installed", inst ? esc(inst.sha.slice(0, 7)) + " · " + esc(fmtRunTime(inst.date)) : "from setup (version not recorded)");
+  ["tools-check", "tools-update", "tools-bundle", "tools-shutdown"].forEach(function(id) {
+    document.getElementById(id).disabled = !t.can_edit;
+  });
+  renderUpdateStatus(t.update);
+}
+
+function renderUpdateStatus(u) {
+  if (!u) return;
+  if (u.state === "running") {
+    toolsMsg("tools-update-msg", "Updating: " + (u.step || "...") );
+    setTimeout(pollUpdate, 2000);
+  } else if (u.state === "done" && Date.now() / 1000 - u.time < 3600) {
+    toolsMsg("tools-update-msg", "Updated to " + (u.sha || "").slice(0, 7) + ". " + (u.note || ""));
+  } else if (u.state === "failed" && Date.now() / 1000 - u.time < 3600) {
+    toolsMsg("tools-update-msg", "Update failed: " + (u.error || "unknown error"), true);
+  }
+}
+
+function pollUpdate() {
+  fetch("cgi-bin/tools.sh", {cache: "no-store"}).then(function(r) { return r.json(); }).then(function(t) {
+    renderTools(t);
+  });
+}
+
+function toolsRestart(service, button) {
+  button.disabled = true;
+  toolsMsg("tools-msg", "Restarting...");
+  toolsPost({action: "restart", service: service}).then(function(res) {
+    toolsMsg("tools-msg", res.ok ? "Restarted." : res.data.error, !res.ok);
+    loadTools();
+  });
+}
+
+function toolsCheckUpdate(button) {
+  button.disabled = true;
+  toolsMsg("tools-update-msg", "Checking GitHub...");
+  toolsPost({action: "check_update"}).then(function(res) {
+    button.disabled = false;
+    if (!res.ok) { toolsMsg("tools-update-msg", res.data.error, true); return; }
+    const l = res.data.latest;
+    document.getElementById("tools-update").hidden = res.data.up_to_date;
+    toolsMsg("tools-update-msg", res.data.up_to_date ? "Up to date (" + l.sha.slice(0, 7) + ")." :
+      "Latest: " + l.sha.slice(0, 7) + " · " + fmtRunTime(l.date) + " · " + l.message);
+  });
+}
+
+function toolsUpdate(button) {
+  if (!confirmClick(button, "Install update", "Click again to install")) return;
+  button.disabled = true;
+  toolsPost({action: "update"}).then(function(res) {
+    if (!res.ok) { button.disabled = false; toolsMsg("tools-update-msg", res.data.error, true); return; }
+    button.hidden = true;
+    toolsMsg("tools-update-msg", "Update started...");
+    setTimeout(pollUpdate, 1500);
+  });
+}
+
+function toolsBundle(button) {
+  button.disabled = true;
+  toolsMsg("tools-msg", "Collecting logs (takes a few seconds)...");
+  fetch("cgi-bin/tools.sh", {
+    method: "POST",
+    headers: {"Content-Type": "application/json", "X-Requested-With": "teslausb"},
+    body: JSON.stringify({action: "bundle"})
+  }).then(function(r) {
+    if (!r.ok) return r.json().then(function(d) { throw new Error(d.error || "Failed."); });
+    const cd = r.headers.get("Content-Disposition") || "";
+    const m = cd.match(/filename="([^"]+)"/);
+    return r.blob().then(function(b) { return {blob: b, name: m ? m[1] : "teslausb-support.tgz"}; });
+  }).then(function(f) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(f.blob);
+    a.download = f.name;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function() { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+    toolsMsg("tools-msg", "Downloaded " + f.name + ". Passwords are removed; look it over before sharing it publicly.");
+  }).catch(function(e) { toolsMsg("tools-msg", e.message, true); })
+    .finally(function() { button.disabled = false; });
+}
+
+function toolsShutdown(button) {
+  if (!confirmClick(button, "Shut down safely", "Click again to power off")) return;
+  button.disabled = true;
+  toolsPost({action: "shutdown"}).then(function(res) {
+    toolsMsg("tools-msg", res.ok ? res.data.message : res.data.error, !res.ok);
+  }).catch(function() { toolsMsg("tools-msg", "Shutting down."); });
+}
+
+// ---- Sense HAT controls
+
+function refreshSenseControls() {
+  fetch("cgi-bin/sensors.sh", {cache: "no-store"}).then(function(r) { return r.json(); }).then(function(d) {
+    const card = document.getElementById("tools-sense-card");
+    const live = d && d.time && Date.now() / 1000 - d.time < 5;
+    card.hidden = !live;
+    if (!live) return;
+    document.querySelectorAll("#tools-sense-modes .btn").forEach(function(b) {
+      b.classList.toggle("on", b.dataset.mode === d.mode);
+      b.disabled = toolsState && !toolsState.can_edit;
+    });
+    const slider = document.getElementById("tools-sense-bright");
+    if (document.activeElement !== slider) slider.value = d.brightness;
+    slider.disabled = toolsState && !toolsState.can_edit;
+    document.getElementById("tools-sense-bright-v").textContent = (d.brightness + 1) + " of 6";
+  }).catch(function() { document.getElementById("tools-sense-card").hidden = true; });
+}
+
+function senseSet(values) {
+  const body = Object.assign({action: "sense", sense: "set"}, values);
+  toolsPost(body).then(function(res) {
+    toolsMsg("tools-sense-msg", res.ok ? "" : res.data.error, !res.ok);
+    setTimeout(refreshSenseControls, 800);
+  });
+}
+
+function senseAction(action, button) {
+  button.disabled = true;
+  toolsPost({action: "sense", sense: action}).then(function(res) {
+    button.disabled = false;
+    const done = {test: "Rainbow on the LEDs for 4 seconds.", mark: "Moment marked.", reset_mount: "Mount reset. It will relearn down and forward."};
+    toolsMsg("tools-sense-msg", res.ok ? done[action] : res.data.error, !res.ok);
+  });
+}
+
+function senseResetMount(button) {
+  if (!confirmClick(button, "Reset mount", "Click again to reset")) return;
+  senseAction("reset_mount", button);
+}
+
+// ---- GPS signal
+
+function skySvg(sats) {
+  const W = 200, c = W / 2, R = W / 2 - 14;
+  let svg = '<svg viewBox="0 0 ' + W + ' ' + W + '" width="100%" style="max-width:220px;display:block;margin:0 auto" role="img" aria-label="Satellite sky view">';
+  [0, 30, 60].forEach(function(el) {
+    svg += '<circle cx="' + c + '" cy="' + c + '" r="' + (R * (90 - el) / 90).toFixed(1) + '" fill="none" stroke="var(--border)"' + (el ? ' stroke-dasharray="3 3"' : "") + '/>';
+  });
+  [["N", c, 10], ["S", c, W - 3], ["E", W - 6, c + 3], ["W", 6, c + 3]].forEach(function(t) {
+    svg += '<text x="' + t[1] + '" y="' + t[2] + '" font-size="10" fill="var(--muted)" text-anchor="middle">' + t[0] + '</text>';
+  });
+  sats.forEach(function(s) {
+    if (s.elev === null || s.az === null) return;
+    const r = R * (90 - s.elev) / 90, a = s.az * Math.PI / 180;
+    const x = c + r * Math.sin(a), y = c - r * Math.cos(a);
+    const col = !s.snr ? "var(--muted)" : s.snr >= 35 ? "var(--ok)" : s.snr >= 25 ? "var(--warn)" : "var(--bad)";
+    svg += '<circle cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="' + (s.used ? 6 : 4.5) + '" fill="' + col + '"' +
+           (s.used ? '' : ' fill-opacity="0.45"') + '><title>' + esc(s.system + " " + s.prn + ": " + (s.snr || 0) + " dB-Hz") + '</title></circle>';
+  });
+  return svg + '</svg>';
+}
+
+function satBars(sats) {
+  if (!sats.length) return "";
+  // fixed-width drawing so the text stays the same size however many satellites
+  const box = document.getElementById("tools-gps");
+  const n = sats.length, W = Math.max(280, Math.min(700, box.clientWidth || 600)), H = 124;
+  const bw = Math.min(46, W / n), x0 = (W - bw * n) / 2;
+  const sys = {GPS: "G", GLONASS: "R", Galileo: "E", BeiDou: "C", QZSS: "J", GNSS: "N"};
+  let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" style="display:block" role="img" aria-label="Signal strength per satellite">';
+  [20, 35].forEach(function(lvl) {
+    const y = 100 - lvl * 1.8;
+    svg += '<line x1="0" x2="' + W + '" y1="' + y + '" y2="' + y + '" stroke="var(--border)" stroke-dasharray="3 3"/>';
+  });
+  sats.forEach(function(s, i) {
+    const v = s.snr || 0, h = Math.max(1, Math.min(50, v) * 1.8);
+    const col = !v ? "var(--muted)" : v >= 35 ? "var(--ok)" : v >= 25 ? "var(--warn)" : "var(--bad)";
+    const x = x0 + i * bw + bw * 0.15;
+    svg += '<rect x="' + x.toFixed(1) + '" y="' + (100 - h).toFixed(1) + '" width="' + (bw * 0.7).toFixed(1) + '" height="' + h.toFixed(1) + '" rx="2" fill="' + col + '"' +
+           (s.used ? '' : ' fill-opacity="0.45"') + '/>' +
+           '<text x="' + (x + bw * 0.35).toFixed(1) + '" y="116" font-size="11" fill="var(--muted)" text-anchor="middle">' + esc((sys[s.system] || "?") + s.prn) + '</text>' +
+           (v ? '<text x="' + (x + bw * 0.35).toFixed(1) + '" y="' + (96 - h).toFixed(1) + '" font-size="11" fill="var(--text)" text-anchor="middle">' + v + '</text>' : "");
+  });
+  return svg + '</svg>';
+}
+
+function refreshSats() {
+  fetch("cgi-bin/gps_sats.sh", {cache: "no-store"}).then(function(r) { return r.json(); }).then(function(d) {
+    const badge = document.getElementById("tools-gps-state");
+    const fresh = d && d.time && Date.now() / 1000 - d.time < 5;
+    const card = document.getElementById("tools-gps-card");
+    if (!fresh) {
+      badge.textContent = "No GPS data"; badge.className = "badge bad";
+      document.getElementById("tools-gps").innerHTML = '<div class="muted">The GPS logger isn\'t running or no GPS is connected.</div>';
+      return;
+    }
+    const sats = d.sats || [];
+    const tracked = sats.filter(function(s) { return s.snr; });
+    const used = sats.filter(function(s) { return s.used; }).length;
+    if (d.fix) { badge.textContent = "Locked · " + used + " in use"; badge.className = "badge ok"; }
+    else { badge.textContent = "Searching"; badge.className = "badge warn"; }
+    const best = tracked.length ? Math.max.apply(null, tracked.map(function(s) { return s.snr; })) : 0;
+    const ant = {external: "External antenna", internal: "Built-in antenna", "external, shorted": "External antenna SHORTED"};
+    let html = '<div class="gps-top">' +
+      '<div>' + skySvg(sats) + '</div><div>' +
+      kv("Satellites", sats.length + " in view · " + tracked.length + " heard · " + used + " in use") +
+      kv("Strongest signal", best ? best + " dB-Hz" : "–") +
+      kv("Accuracy (HDOP)", d.hdop === null || d.hdop === undefined ? "–" : String(d.hdop)) +
+      kv("Antenna", esc(ant[d.antenna] || "unknown"), d.antenna === "external, shorted" ? "bad" : "") +
+      kv("Update rate", d.rate_hz ? d.rate_hz + " per second" : "–") +
+      '</div></div>' + satBars(sats) +
+      '<div class="muted small" style="margin-top:6px">Green 35+ dB-Hz is a strong signal, amber 25–35 usable, red is weak. ' +
+      'Faded = heard but not used. Move the antenna and watch the bars: about 4 or more green satellites gives a fast, accurate fix.</div>';
+    document.getElementById("tools-gps").innerHTML = html;
+  }).catch(function() {});
+}
+
+setInterval(function() {
+  if (document.getElementById("tab4").checked && !document.hidden) { refreshSats(); }
+}, 1500);
+setInterval(function() {
+  if (document.getElementById("tab4").checked && !document.hidden) { refreshSenseControls(); }
+}, 5000);
+if (document.getElementById("tab4").checked) loadTools();
 
 var dashBusy = false;
 function refreshDashboard() {

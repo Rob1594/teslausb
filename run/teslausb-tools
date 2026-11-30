@@ -1,0 +1,445 @@
+#!/usr/bin/env python3
+"""
+teslausb-tools: maintenance actions behind the web UI's Tools tab.
+
+  * status            services, installed/latest version, update progress
+  * restart SERVICE   archive | gps | sense
+  * shutdown          safe power-off (stops archiving first)
+  * update            pull the latest scripts and web UI from REPO/BRANCH on
+                      GitHub and install them (no reboot, like dev-deploy)
+  * bundle            support bundle: logs, status and config with
+                      passwords, keys and VINs removed (tar.gz to stdout)
+  * sense ACTION      Sense HAT: set mode/brightness, LED test, reset mount
+
+Usage:
+  teslausb-tools status | bundle > file.tgz | update | restart archive|gps|sense
+  teslausb-tools cgi METHOD REMOTE_USER CONTENT_TYPE X_REQUESTED_WITH
+                      (from teslausb-www/html/cgi-bin/tools.sh, via sudo)
+
+Changes need web login (REMOTE_USER) unless TOOLS_ALLOW_NO_AUTH=true, a JSON
+body and the X-Requested-With: teslausb header, like the Wi-Fi settings.
+Must run as root. Python 3.5+.
+"""
+
+import glob
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+
+SETUP_CONF = os.environ.get("TOOLS_SETUP_CONF", "/root/teslausb_setup_variables.conf")
+VERSION_FILE = os.environ.get("TOOLS_VERSION_FILE", "/mutable/teslausb_version.json")
+UPDATE_STATUS = os.environ.get("TOOLS_UPDATE_STATUS", "/tmp/teslausb_update.json")
+SENSE_CMD_FILE = os.environ.get("SENSE_CMD_FILE", "/tmp/sense_cmd.json")
+BIN_DIR = os.environ.get("TOOLS_BIN_DIR", "/root/bin")
+WWW_DIR = os.environ.get("TOOLS_WWW_DIR", "/var/www/html")
+WORK_DIR = os.environ.get("TOOLS_WORK_DIR", "/tmp/teslausb-update")
+MAX_BODY = 4096
+
+SERVICES = {"archive": "teslausb", "gps": "gps-logger", "sense": "sensehat-logger"}
+# fork scripts that may not be installed yet on an older Pi
+NEW_BIN_SCRIPTS = ("wifi-manager", "teslausb-stats", "gps-logger", "sensehat-logger",
+                   "teslausb-tools")
+SENSE_MODES = ("gball", "run", "status", "off")
+
+SECRET_NAME = re.compile(r"(PASS|PSK|KEY|TOKEN|SECRET|VIN|EMAIL|WEBHOOK|_URL|_ID\b|USER)", re.I)
+
+
+class UserError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- helpers
+
+def setup_var(name, conf=None):
+    try:
+        with open(conf or SETUP_CONF) as f:
+            for line in f:
+                m = re.match(r"^\s*export\s+%s=(['\"]?)(.*)\1\s*$" % re.escape(name), line)
+                if m:
+                    return m.group(2)
+    except (IOError, OSError):
+        pass
+    return None
+
+
+def run(cmd, timeout=15):
+    try:
+        out = subprocess.check_output(cmd, stderr=subprocess.STDOUT, timeout=timeout)
+        return out.decode("utf-8", "replace")
+    except FileNotFoundError:
+        return "(%s not installed)\n" % cmd[0]
+    except subprocess.CalledProcessError as e:
+        return e.output.decode("utf-8", "replace") + "(exit %d)\n" % e.returncode
+    except subprocess.TimeoutExpired:
+        return "(timed out)\n"
+
+
+def write_json(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f)
+    os.rename(tmp, path)
+
+
+def read_json(path, default=None):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (IOError, OSError, ValueError):
+        return default
+
+
+def service_state(unit):
+    active = run(["systemctl", "is-active", unit], 5).strip().splitlines()
+    enabled = run(["systemctl", "is-enabled", unit], 5).strip().splitlines()
+    return {"active": active[-1] if active else "unknown",
+            "enabled": enabled[-1] if enabled else "unknown"}
+
+
+def redact_text(text):
+    """Blank the values of anything that looks like a secret."""
+    out = []
+    for line in text.splitlines():
+        m = re.match(r"^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)(\s*=\s*)(.*)$", line)
+        if m and (SECRET_NAME.search(m.group(2)) or m.group(2).lower() in ("psk", "password")):
+            line = m.group(1) + m.group(2) + m.group(3) + "<redacted>"
+        out.append(line)
+    return "\n".join(out) + ("\n" if text.endswith("\n") else "")
+
+
+# ---------------------------------------------------------------- status
+
+def status():
+    repo = setup_var("REPO") or "marcone"
+    branch = setup_var("BRANCH") or "main-dev"
+    return {
+        "services": dict((k, service_state(v)) for k, v in SERVICES.items()),
+        "version": {"repo": repo, "branch": branch,
+                    "installed": read_json(VERSION_FILE, None)},
+        "update": read_json(UPDATE_STATUS, None),
+        "sense_hat": os.path.exists("/root/bin/sensehat-logger"),
+    }
+
+
+def latest_commit(repo, branch):
+    out = run(["curl", "-fsSL", "--max-time", "15", "-H", "Accept: application/vnd.github+json",
+               "https://api.github.com/repos/%s/teslausb/commits/%s" % (repo, branch)], 20)
+    try:
+        d = json.loads(out)
+        return {"sha": d["sha"], "date": d["commit"]["committer"]["date"],
+                "message": d["commit"]["message"].splitlines()[0][:120]}
+    except (ValueError, KeyError, TypeError):
+        raise UserError("Couldn't reach GitHub to check for updates.")
+
+
+# ---------------------------------------------------------------- update
+
+def set_update(state, **kw):
+    d = {"state": state, "time": int(time.time())}
+    d.update(kw)
+    write_json(UPDATE_STATUS, d)
+
+
+def install_tree(src, bin_dir=BIN_DIR, www_dir=WWW_DIR, archive_system=None):
+    """Copy a checked-out repo's scripts and web UI into place. Only scripts
+    already installed (or new fork scripts) are copied, like dev-deploy."""
+    installed = set(os.listdir(bin_dir)) if os.path.isdir(bin_dir) else set()
+    copied = []
+    candidates = [p for p in glob.glob(os.path.join(src, "run", "*")) if os.path.isfile(p)]
+    if archive_system:
+        candidates += glob.glob(os.path.join(src, "run", "%s_archive" % archive_system, "*.sh"))
+    candidates.append(os.path.join(src, "setup", "pi", "envsetup.sh"))
+    for path in candidates:
+        name = os.path.basename(path)
+        if name == "verify-and-configure-archive.sh":
+            continue
+        if name in installed or name in NEW_BIN_SCRIPTS:
+            dest = os.path.join(bin_dir, name)
+            shutil.copyfile(path, dest + ".new")
+            os.chmod(dest + ".new", 0o755)
+            os.rename(dest + ".new", dest)
+            copied.append(name)
+    html = os.path.join(src, "teslausb-www", "html")
+    if os.path.isdir(html) and os.path.isdir(www_dir):
+        for dirpath, _, files in os.walk(html):
+            rel = os.path.relpath(dirpath, html)
+            target = os.path.join(www_dir, rel) if rel != "." else www_dir
+            if not os.path.isdir(target):
+                os.makedirs(target)
+            for f in files:
+                shutil.copy2(os.path.join(dirpath, f), os.path.join(target, f))
+        copied.append("web UI")
+    return copied
+
+
+def do_update():
+    """Runs detached (started by the CGI); reports progress in UPDATE_STATUS."""
+    repo = setup_var("REPO") or "marcone"
+    branch = setup_var("BRANCH") or "main-dev"
+    try:
+        set_update("running", step="Checking GitHub")
+        latest = latest_commit(repo, branch)
+        set_update("running", step="Downloading %s" % latest["sha"][:7])
+        shutil.rmtree(WORK_DIR, ignore_errors=True)
+        os.makedirs(WORK_DIR)
+        archive = os.path.join(WORK_DIR, "src.tgz")
+        url = "https://codeload.github.com/%s/teslausb/tar.gz/%s" % (repo, latest["sha"])
+        out = run(["curl", "-fsSL", "--max-time", "180", "-o", archive, url], 200)
+        if not os.path.exists(archive) or os.path.getsize(archive) < 1000:
+            raise UserError("Download failed: %s" % out.strip()[-200:])
+        src = os.path.join(WORK_DIR, "src")
+        os.makedirs(src)
+        run(["tar", "-xzf", archive, "-C", src, "--strip-components=1"], 120)
+        set_update("running", step="Installing")
+        run(["/root/bin/remountfs_rw"], 30)
+        try:
+            copied = install_tree(src, archive_system=setup_var("ARCHIVE_SYSTEM"))
+            write_json(VERSION_FILE, {"sha": latest["sha"], "date": latest["date"],
+                                      "message": latest["message"], "repo": repo,
+                                      "branch": branch, "installed": int(time.time())})
+        finally:
+            run(["sync"], 30)
+            run(["mount", "-o", "remount,ro", "/"], 30)
+            run(["mount", "-o", "remount,ro", "/teslausb"], 30)
+        set_update("running", step="Restarting loggers")
+        for key in ("gps", "sense"):
+            if service_state(SERVICES[key])["active"] == "active":
+                run(["systemctl", "restart", SERVICES[key]], 30)
+        shutil.rmtree(WORK_DIR, ignore_errors=True)
+        set_update("done", sha=latest["sha"], message=latest["message"], copied=len(copied),
+                   note="Archiving picks up the new version at its next restart.")
+    except Exception as e:  # pylint: disable=broad-except
+        set_update("failed", error=str(e))
+        return 1
+    return 0
+
+
+def start_update():
+    st = read_json(UPDATE_STATUS, {}) or {}
+    if st.get("state") == "running" and time.time() - st.get("time", 0) < 600:
+        raise UserError("An update is already running.")
+    set_update("running", step="Starting")
+    cmd = [sys.executable, os.path.abspath(__file__), "update"]
+    if shutil.which("systemd-run"):
+        run(["systemd-run", "--unit=teslausb-update-%d" % int(time.time()), "--collect"] + cmd, 15)
+    else:
+        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+# ---------------------------------------------------------------- bundle
+
+def bundle_bytes():
+    """tar.gz of logs, status and redacted config, as bytes."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    host = run(["hostname"]).strip() or "teslausb"
+    base = "teslausb-support-%s-%s" % (host, stamp)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        def add(name, text):
+            data = text.encode("utf-8", "replace")
+            info = tarfile.TarInfo("%s/%s" % (base, name))
+            info.size = len(data)
+            info.mtime = time.time()
+            tar.addfile(info, io.BytesIO(data))
+
+        def add_file(name, path, max_bytes=2000000, secret=False):
+            try:
+                with open(path, "rb") as f:
+                    f.seek(0, 2)
+                    size = f.tell()
+                    f.seek(max(0, size - max_bytes))
+                    text = f.read().decode("utf-8", "replace")
+            except (IOError, OSError) as e:
+                text = "(%s)\n" % e
+            add(name, redact_text(text) if secret else text)
+
+        add("README.txt",
+            "TeslaUSB support bundle from %s, %s.\nPasswords, keys, tokens, VINs and "
+            "e-mail addresses are blanked, but Wi-Fi network names, IP addresses and\n"
+            "log contents are not: look it over before sharing it publicly.\n" % (host, stamp))
+        add_file("logs/archiveloop.log", "/mutable/archiveloop.log")
+        add_file("logs/setup.log", "/teslausb/teslausb-headless-setup.log")
+        for unit in ("teslausb", "gps-logger", "sensehat-logger", "nginx"):
+            add("logs/journal-%s.txt" % unit,
+                run(["journalctl", "-u", unit, "-n", "400", "--no-pager", "-o", "short-iso"]))
+        add("logs/dmesg.txt", run(["dmesg", "-T"])[-200000:])
+        add("status/teslausb-stats.json", run(["/root/bin/teslausb-stats"], 30))
+        for path in ("/tmp/archive_status.json", "/mutable/archive_last.json",
+                     "/tmp/gps_status.json", "/tmp/gps_sats.json", "/tmp/sense_status.json",
+                     "/mutable/sense_calibration.json", "/mutable/teslausb_version.json"):
+            if os.path.exists(path):
+                add_file("status/" + os.path.basename(path), path)
+        add("status/services.txt", run(["systemctl", "--no-pager", "status", "teslausb",
+                                        "gps-logger", "sensehat-logger"]) +
+            "\n--- failed units\n" + run(["systemctl", "--failed", "--no-pager"]))
+        add_file("config/teslausb_setup_variables.conf", SETUP_CONF, secret=True)
+        add_file("config/config.txt", "/teslausb/config.txt")
+        add_file("config/cmdline.txt", "/teslausb/cmdline.txt")
+        add_file("config/wpa_supplicant.conf", "/etc/wpa_supplicant/wpa_supplicant.conf",
+                 secret=True)
+        add("system/info.txt", "\n".join([
+            "--- uname", run(["uname", "-a"]),
+            "--- os-release", run(["cat", "/etc/os-release"]),
+            "--- model", run(["cat", "/proc/device-tree/model"]).replace("\x00", ""),
+            "--- uptime", run(["uptime"]),
+            "--- throttled", run(["vcgencmd", "get_throttled"]),
+            "--- temp", run(["vcgencmd", "measure_temp"]),
+            "--- df", run(["df", "-h"]),
+            "--- free", run(["free", "-m"]),
+            "--- lsblk", run(["lsblk"]),
+            "--- mounts", run(["mount"]),
+            "--- lsusb", run(["lsusb"]),
+            "--- i2c bus 1", run(["i2cdetect", "-y", "1"]),
+            "--- network", run(["ip", "addr"]), run(["iwconfig"]),
+            "--- bin", run(["ls", "-l", BIN_DIR]),
+        ]))
+    return base + ".tgz", buf.getvalue()
+
+
+# ---------------------------------------------------------------- actions
+
+def sense_command(body):
+    action = body.get("sense")
+    if action == "set":
+        cmd = {"action": "set"}
+        if body.get("mode") is not None:
+            if body["mode"] not in SENSE_MODES:
+                raise UserError("Unknown display mode.")
+            cmd["mode"] = body["mode"]
+        if body.get("brightness") is not None:
+            b = body["brightness"]
+            if not isinstance(b, int) or not 0 <= b <= 5:
+                raise UserError("Brightness must be 0-5.")
+            cmd["brightness"] = b
+    elif action in ("test", "reset_mount", "mark"):
+        cmd = {"action": action}
+    else:
+        raise UserError("Unknown Sense HAT action.")
+    if service_state(SERVICES["sense"])["active"] != "active":
+        raise UserError("The Sense HAT logger isn't running.")
+    cmd["time"] = time.time()
+    write_json(SENSE_CMD_FILE, cmd)
+    return {"ok": True}
+
+
+def restart(service):
+    unit = SERVICES.get(service)
+    if not unit:
+        raise UserError("Unknown service.")
+    out = run(["systemctl", "restart", unit], 60)
+    state = service_state(unit)
+    if state["active"] != "active":
+        raise UserError("%s didn't come back up: %s" % (unit, out.strip()[-200:] or state["active"]))
+    return {"ok": True, "service": service, "state": state}
+
+
+def shutdown():
+    run(["systemctl", "stop", "teslausb"], 60)     # archiveloop: finish writes
+    run(["sync"], 60)
+    subprocess.Popen(["sh", "-c", "sleep 2; systemctl poweroff"], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+    return {"ok": True, "message": "Shutting down. Wait for the green LED to stop "
+                                   "flashing before unplugging."}
+
+
+# ---------------------------------------------------------------- CGI
+
+def cgi_reply(status_line, payload):
+    sys.stdout.write("Status: %s\r\nContent-Type: application/json\r\n"
+                     "Cache-Control: no-store\r\n\r\n" % status_line)
+    sys.stdout.write(json.dumps(payload))
+    sys.stdout.flush()
+
+
+def cgi(method, remote_user, content_type, requested_with, body_text=None):
+    can_edit = bool(remote_user) or setup_var("TOOLS_ALLOW_NO_AUTH") == "true"
+    if method == "GET":
+        payload = status()
+        payload["can_edit"] = can_edit
+        return cgi_reply("200 OK", payload)
+    if method != "POST":
+        return cgi_reply("405 Method Not Allowed", {"error": "Method not allowed."})
+    # JSON + custom header: other web sites can't send these without a CORS
+    # preflight, which this server never approves.
+    if requested_with != "teslausb" or not content_type.lower().startswith("application/json"):
+        return cgi_reply("403 Forbidden", {"error": "Request rejected."})
+    if not can_edit:
+        return cgi_reply("403 Forbidden", {
+            "error": "These tools need the web login. Set WEB_USERNAME and WEB_PASSWORD "
+                     "in teslausb_setup_variables.conf and re-run setup, or set "
+                     "TOOLS_ALLOW_NO_AUTH=true."})
+    try:
+        body = json.loads(body_text if body_text is not None else sys.stdin.read(MAX_BODY) or "{}")
+        if not isinstance(body, dict):
+            raise ValueError
+    except ValueError:
+        return cgi_reply("400 Bad Request", {"error": "Malformed request."})
+    try:
+        action = body.get("action")
+        if action == "bundle":
+            name, data = bundle_bytes()
+            sys.stdout.write("Status: 200 OK\r\nContent-Type: application/gzip\r\n"
+                             "Content-Disposition: attachment; filename=\"%s\"\r\n"
+                             "Cache-Control: no-store\r\n\r\n" % name)
+            sys.stdout.flush()
+            sys.stdout.buffer.write(data)
+            sys.stdout.buffer.flush()
+            return None
+        if action == "restart":
+            result = restart(body.get("service"))
+        elif action == "shutdown":
+            result = shutdown()
+        elif action == "check_update":
+            latest = latest_commit(setup_var("REPO") or "marcone", setup_var("BRANCH") or "main-dev")
+            installed = read_json(VERSION_FILE, None)
+            result = {"latest": latest,
+                      "up_to_date": bool(installed and installed.get("sha") == latest["sha"])}
+        elif action == "update":
+            start_update()
+            result = {"ok": True}
+        elif action == "sense":
+            result = sense_command(body)
+        else:
+            raise UserError("Unknown action.")
+    except UserError as e:
+        return cgi_reply("400 Bad Request", {"error": str(e)})
+    except Exception as e:  # pylint: disable=broad-except
+        return cgi_reply("500 Internal Server Error", {"error": str(e)})
+    return cgi_reply("200 OK", result)
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else "status"
+    if cmd == "cgi":
+        args = (argv[2:] + ["", "", "", ""])[:4]
+        cgi(args[0] or "GET", args[1], args[2], args[3])
+    elif cmd == "status":
+        print(json.dumps(status(), indent=1))
+    elif cmd == "update":
+        return do_update()
+    elif cmd == "restart" and len(argv) > 2:
+        print(json.dumps(restart(argv[2])))
+    elif cmd == "bundle":
+        name, data = bundle_bytes()
+        sys.stderr.write("%s (%d bytes)\n" % (name, len(data)))
+        sys.stdout.buffer.write(data)
+    else:
+        sys.stderr.write(__doc__)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv))
+    except UserError as e:
+        sys.stderr.write("%s\n" % e)
+        sys.exit(1)

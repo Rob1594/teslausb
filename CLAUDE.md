@@ -20,6 +20,7 @@ the Pi snapshots that image and archives clips to a server when it's on Wi-Fi.
 | `run/teslausb-stats` | `/root/bin/` | Python. JSON for the Dashboard: archive progress/ETA, system, storage, Wi-Fi, clip sizes |
 | `run/gps-logger` | `/root/bin/` | Python, `gps-logger.service` when `GPS_LOGGER=true`. USB GPS or GPS HAT on the UART: drive CSVs in `/mutable/GPSLogs`, 0-30/60/100 timing, clock from GPS. Status `/tmp/gps_status.json` |
 | `run/sensehat-logger` | `/root/bin/` | Python, `sensehat-logger.service` when `SENSE_HAT=true`. Sense HAT over I2C (smbus): g-forces with self-learned mount orientation (`-imu.csv` per drive), cabin env, LED matrix, joystick. Status `/tmp/sense_status.json` |
+| `run/teslausb-tools` | `/root/bin/` | Python. Tools tab backend (`cgi-bin/tools.sh`): restart services, update from REPO/BRANCH on GitHub (no reboot), redacted support bundle, shutdown, Sense HAT commands (`/tmp/sense_cmd.json`). Changes need web login or `TOOLS_ALLOW_NO_AUTH=true` |
 | `teslausb-www/html/` | `/var/www/html/` | Web UI. `index.html` is one big page; tabs are radio buttons `#tab1..#tab9` (tab9 = Dashboard, default) |
 | `teslausb-www/html/cgi-bin/*.sh` | `/var/www/html/cgi-bin/` | CGI via nginx + fcgiwrap, run as `www-data`, which has passwordless sudo |
 

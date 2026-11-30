@@ -45,6 +45,8 @@ RUN_PEAKS_FILE = os.environ.get("SENSE_RUN_PEAKS_FILE", "/mutable/sense_run_peak
 MARKS_FILE = os.environ.get("SENSE_MARKS_FILE", "/mutable/drive_marks.json")
 SETTINGS_FILE = os.environ.get("SENSE_SETTINGS_FILE", "/mutable/sense_settings.json")
 GPS_STATUS_FILE = os.environ.get("GPS_STATUS_FILE", "/tmp/gps_status.json")
+# teslausb-tools drops one-off commands here (from the web Tools tab)
+CMD_FILE = os.environ.get("SENSE_CMD_FILE", "/tmp/sense_cmd.json")
 LED_ROTATION = int(os.environ.get("SENSE_LED_ROTATION", "0"))
 
 I2C_BUS = 1
@@ -349,6 +351,14 @@ def draw_number(seconds, level, rgb=(31, 31, 31)):
     return px
 
 
+def draw_test_pattern(level, now=0.0):
+    """Rainbow columns that shift every half second: every LED and colour."""
+    hues = [(31, 0, 0), (31, 16, 0), (31, 31, 0), (0, 31, 0),
+            (0, 31, 31), (0, 0, 31), (16, 0, 31), (31, 31, 31)]
+    shift = int(now * 2)
+    return [[color(max(level, 4), hues[(c + shift) % 8]) for c in range(8)] for _ in range(8)]
+
+
 def draw_status(gps, logging, calibrated, level):
     px = blank()
     on = lambda rgb: color(level, rgb)
@@ -514,6 +524,7 @@ class Logger(object):
         self.show_run_until = 0
         self.mark_pending = False
         self.flash_until = 0
+        self.test_until = 0
         self.env = {}
         self.env_history = read_json(ENV_FILE, [])
         self.last_env_hist = self.env_history[-1][0] if self.env_history else 0
@@ -727,6 +738,45 @@ class Logger(object):
 
     # ---- display + joystick
 
+    def handle_command(self, now):
+        """One-off commands from the web Tools tab (via teslausb-tools)."""
+        if not os.path.exists(CMD_FILE):
+            return None
+        cmd = read_json(CMD_FILE, {})
+        try:
+            os.remove(CMD_FILE)
+        except OSError:
+            pass
+        action = cmd.get("action") if isinstance(cmd, dict) else None
+        if action == "set":
+            if cmd.get("mode") in MODES:
+                self.settings["mode"] = cmd["mode"]
+            b = cmd.get("brightness")
+            if isinstance(b, int) and 0 <= b < len(BRIGHTNESS_LEVELS):
+                self.settings["brightness"] = b
+            write_json(SETTINGS_FILE, self.settings)
+        elif action == "test":
+            self.test_until = now + 4
+        elif action == "reset_mount":
+            self.orient = Orientation()
+            self.save_calibration()
+            log("mount calibration reset from the web page")
+        elif action == "mark":
+            self.mark(now)
+        else:
+            return None
+        return action
+
+    def mark(self, now):
+        self.mark_pending = True
+        self.flash_until = now + 0.4
+        marks = read_json(MARKS_FILE, [])
+        marks.append({"time": round(now, 1),
+                      "drive": os.path.basename(self.drive["path"]).replace(".part", "")
+                      if self.drive else None})
+        write_json(MARKS_FILE, marks[-100:])
+        log("marked moment")
+
     def poll_joystick(self, now):
         value = self.hat.joystick()
         pressed = value & ~self.joy_prev
@@ -736,14 +786,7 @@ class Logger(object):
         keys = joystick_keys(pressed, LED_ROTATION)
         s = self.settings
         if "press" in keys:
-            self.mark_pending = True
-            self.flash_until = now + 0.4
-            marks = read_json(MARKS_FILE, [])
-            marks.append({"time": round(now, 1),
-                          "drive": os.path.basename(self.drive["path"]).replace(".part", "")
-                          if self.drive else None})
-            write_json(MARKS_FILE, marks[-100:])
-            log("marked moment")
+            self.mark(now)
         if "left" in keys or "right" in keys:
             i = MODES.index(s.get("mode", "gball")) if s.get("mode") in MODES else 0
             i = (i + (1 if "right" in keys else -1)) % len(MODES)
@@ -758,6 +801,8 @@ class Logger(object):
         level = BRIGHTNESS_LEVELS[self.settings.get("brightness", 2)]
         if now < self.flash_until:
             return [[color(level, (31, 31, 31))] * 8 for _ in range(8)]
+        if now < self.test_until:
+            return draw_test_pattern(level, now)
         mode = self.settings.get("mode", "gball")
         if now < self.show_run_until or mode == "run":
             run = self.gps.get("last_run") or {}
@@ -870,6 +915,7 @@ class Logger(object):
                     time.sleep(0.002)
                 if now - t_gps >= 0.5:
                     self.poll_gps(now)
+                    self.handle_command(now)
                     t_gps = now
                 if now - t_disp >= 0.1:
                     try:

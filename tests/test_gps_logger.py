@@ -197,3 +197,29 @@ def test_candidate_devices(gl, monkeypatch):
     assert gl.candidate_devices("/dev/ttyAMA0") == ["/dev/ttyAMA0"]
     present.discard("/dev/serial/by-id/usb-Silicon_Labs_GPS-if00-port0")
     assert gl.candidate_devices("auto") == ["/dev/serial0"]
+
+
+def test_parse_gsv_gsa_and_antenna(gl):
+    gsv = gl.parse_sentence(nmea(gl, "GPGSV,2,1,07,01,40,083,46,02,17,308,41,12,07,344,39,14,22,228,"))
+    assert gsv["type"] == "GSV" and gsv["system"] == "GPS" and gsv["in_view"] == 7
+    assert gsv["sats"][0] == {"prn": 1, "elev": 40, "az": 83, "snr": 46}
+    assert gsv["sats"][3]["snr"] is None             # in view, not tracked yet
+    gsa = gl.parse_sentence(nmea(gl, "GPGSA,A,3,01,02,12,,,,,,,,,,1.8,1.0,1.5"))
+    assert gsa["used"] == [1, 2, 12] and gsa["mode"] == 3
+    assert gl.parse_sentence("$PGTOP,11,3*6F")["antenna"] == "external"
+
+
+def test_sky_view_groups_multi_part_gsv(gl):
+    sky = gl.SkyView()
+    for body in ["GPGSV,2,1,05,01,40,083,46,02,17,308,41,12,07,344,39,14,22,228,30",
+                 "GPGSV,2,2,05,25,60,120,44",
+                 "GLGSV,1,1,02,70,30,045,35,71,10,200,",
+                 "GPGSA,A,3,01,25,,,,,,,,,,,1.8,1.0,1.5"]:
+        sky.feed(gl.parse_sentence(nmea(gl, body)), now=100.0)
+    sky.feed(gl.parse_sentence("$PGTOP,11,2*6E"), now=100.0)
+    snap = sky.snapshot(101.0, {"fix": True, "hdop": 1.0, "sats": 2}, 10)
+    assert len(snap["sats"]) == 7 and snap["antenna"] == "internal"
+    assert snap["sats"][0]["prn"] == 1 and snap["sats"][0]["used"]
+    assert [s["system"] for s in snap["sats"]].count("GLONASS") == 2
+    # stale groups drop out
+    assert sky.snapshot(200.0, {"fix": False, "hdop": None, "sats": 0}, 10)["sats"] == []
