@@ -186,3 +186,14 @@ def test_analyze_matches_live_detection(gl):
     runs = gl.analyze([path])
     assert len(runs) == 1 and runs[0]["drive"] == "drive-test.csv"
     assert runs[0]["times"]["0-60"] == pytest.approx(60 / 17.0, abs=0.06)
+
+
+def test_candidate_devices(gl, monkeypatch):
+    present = {"/dev/serial/by-id/usb-Silicon_Labs_GPS-if00-port0", "/dev/serial0"}
+    monkeypatch.setattr(gl.glob, "glob", lambda pat: sorted(p for p in present if p.startswith(pat.rstrip("*"))))
+    monkeypatch.setattr(gl.os.path, "exists", lambda p: p in present)
+    assert gl.candidate_devices("auto") == ["/dev/serial/by-id/usb-Silicon_Labs_GPS-if00-port0", "/dev/serial0"]
+    assert gl.candidate_devices("usb") == ["/dev/serial/by-id/usb-Silicon_Labs_GPS-if00-port0"]
+    assert gl.candidate_devices("/dev/ttyAMA0") == ["/dev/ttyAMA0"]
+    present.discard("/dev/serial/by-id/usb-Silicon_Labs_GPS-if00-port0")
+    assert gl.candidate_devices("auto") == ["/dev/serial0"]

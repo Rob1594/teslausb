@@ -15,7 +15,8 @@ or similar MediaTek/PA1616 module) and times 0-30 / 0-60 / 0-100 mph runs.
   * writes a small status file (no coordinates) for the dashboard
 
 Usage:
-  gps-logger run              run the logger (used by gps-logger.service)
+  gps-logger run              run the logger (used by gps-logger.service);
+                              waits quietly if no GPS is connected
   gps-logger status           print the current status JSON
   gps-logger analyze FILE...  re-detect runs in drive CSVs and print them
 
@@ -31,7 +32,9 @@ import subprocess
 import sys
 import time
 
-DEVICE = os.environ.get("GPS_DEVICE", "/dev/serial0")
+# GPS_DEVICE: a path, "usb" (USB GPS only) or empty/"auto" (USB, then the
+# GPIO UART used by GPS HATs)
+DEVICE = os.environ.get("GPS_DEVICE", "auto")
 LOG_DIR = os.environ.get("GPS_LOG_DIR", "/mutable/GPSLogs")
 STATUS_FILE = os.environ.get("GPS_STATUS_FILE", "/tmp/gps_status.json")
 RUNS_FILE = os.environ.get("GPS_RUNS_FILE", "/mutable/gps_runs.json")
@@ -336,8 +339,21 @@ def log(msg):
 
 # ---------------------------------------------------------------- serial
 
-def open_gps():
-    """Open the module at 115200 baud and 10 Hz. Returns a serial port."""
+def candidate_devices(setting=None):
+    """Serial devices to try for a GPS, most specific first."""
+    setting = DEVICE if setting is None else setting
+    if setting not in ("", "auto", "usb"):
+        return [setting]
+    found = sorted(glob.glob("/dev/serial/by-id/*"))
+    if not found:
+        found = sorted(glob.glob("/dev/ttyACM*") + glob.glob("/dev/ttyUSB*"))
+    if setting != "usb" and os.path.exists("/dev/serial0"):
+        found.append("/dev/serial0")
+    return found
+
+
+def open_gps(device):
+    """Open the module at 115200 baud and 10 Hz. Returns (port, rate_hz)."""
     import serial  # python3-serial; imported here so tests don't need it
 
     def talking(port):
@@ -355,24 +371,24 @@ def open_gps():
                     return True
         return False
 
-    port = serial.Serial(DEVICE, 115200, timeout=0.2)
+    port = serial.Serial(device, 115200, timeout=0.2)
     if not talking(port):
         port.close()
-        port = serial.Serial(DEVICE, 9600, timeout=0.2)
+        port = serial.Serial(device, 9600, timeout=0.2)
         if not talking(port):
             port.close()
-            raise IOError("no NMEA data on %s at 115200 or 9600 baud" % DEVICE)
+            raise IOError("no NMEA data on %s at 115200 or 9600 baud" % device)
         port.write(pmtk("PMTK251,115200").encode())
         port.flush()
         time.sleep(0.3)
         port.close()
-        port = serial.Serial(DEVICE, 115200, timeout=0.2)
+        port = serial.Serial(device, 115200, timeout=0.2)
         if not talking(port):
             # The module didn't take the command. Usually that means the
             # Pi's TX line (header pin 8) isn't reaching it; we can still
             # listen at 9600 baud, at the module's default 1 update/second.
             port.close()
-            port = serial.Serial(DEVICE, 9600, timeout=0.2)
+            port = serial.Serial(device, 9600, timeout=0.2)
             if not talking(port):
                 raise IOError("GPS stopped talking after the baud change")
             return port, 1
@@ -384,12 +400,33 @@ def open_gps():
     return port, RATE_HZ
 
 
+def wait_for_gps():
+    """Try each candidate device; if none answers, wait and try again."""
+    announced = False
+    while True:
+        for device in candidate_devices():
+            try:
+                port, rate_hz = open_gps(device)
+                return port, rate_hz, device
+            except (IOError, OSError):
+                pass
+        if not announced:
+            log("no GPS found, will keep checking every 30 s")
+            announced = True
+        write_json(STATUS_FILE, {"time": int(time.time()), "present": False,
+                                 "fix": False, "logging": False,
+                                 "last_run": (read_json(RUNS_FILE, []) or [None])[-1]})
+        for _ in range(6):
+            time.sleep(5)
+            write_json(STATUS_FILE, dict(read_json(STATUS_FILE, {}), time=int(time.time())))
+
+
 def run():
     if os.path.isdir(LOG_DIR):
         finish_leftovers(LOG_DIR)
-    port, rate_hz = open_gps()
+    port, rate_hz, device = wait_for_gps()
     if rate_hz == RATE_HZ:
-        log("GPS open on %s at 115200 baud, %d Hz" % (DEVICE, rate_hz))
+        log("GPS open on %s at 115200 baud, %d Hz" % (device, rate_hz))
     else:
         log("GPS won't accept commands (check the TX pin, header pin 8); "
             "logging at 9600 baud, %d Hz" % rate_hz)
@@ -454,7 +491,8 @@ def run():
             if now - last_status >= 1:
                 drive.flush()
                 write_json(STATUS_FILE, {
-                    "time": int(now), "fix": fix_state["fix"],
+                    "time": int(now), "present": True, "device": device,
+                    "fix": fix_state["fix"],
                     "sats": fix_state["sats"], "hdop": fix_state["hdop"],
                     "mph": fix_state["mph"], "rate_hz": rate_hz,
                     "logging": drive.active,

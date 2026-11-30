@@ -44,7 +44,7 @@ done
 repo=$(cd "$(dirname "$0")/.." && pwd)
 
 # Scripts that are new in this fork, so they won't exist on a Pi yet.
-new_bin_scripts=(wifi-manager teslausb-stats gps-logger)
+new_bin_scripts=(wifi-manager teslausb-stats gps-logger sensehat-logger)
 
 echo "Checking $target..."
 remote_info=$(ssh "${ssh_opts[@]}" "$target" \

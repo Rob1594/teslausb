@@ -363,6 +363,7 @@ def gps_info(now=None):
                 best[key] = {"secs": secs, "start_utc": r.get("start_utc")}
     return {
         "running": running,
+        "present": status.get("present", True) if running else None,
         "fix": running and bool(status.get("fix")),
         "sats": status.get("sats") if running else None,
         "hdop": status.get("hdop") if running else None,

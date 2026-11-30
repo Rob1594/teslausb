@@ -3639,12 +3639,13 @@ function renderGps(g) {
   card.hidden = false;
   const badge = document.getElementById("dash-gps-state");
   if (!g.running) { badge.textContent = "Logger stopped"; badge.className = "badge bad"; }
+  else if (g.present === false) { badge.textContent = "No GPS connected"; badge.className = "badge warn"; }
   else if (!g.fix) { badge.textContent = "Searching for satellites"; badge.className = "badge warn"; }
   else if (g.logging) { badge.textContent = "Recording drive"; badge.className = "badge ok"; }
   else { badge.textContent = "Locked"; badge.className = "badge ok"; }
 
   let html = "";
-  if (g.running) {
+  if (g.running && g.present !== false) {
     html += kv("Satellites", g.sats === null || g.sats === undefined ? "–" : String(g.sats)) +
             kv("Accuracy (HDOP)", g.hdop === null || g.hdop === undefined ? "–" : String(g.hdop)) +
             kv("Speed", g.fix ? (Math.round(g.mph * 10) / 10) + " mph" : "–") +
