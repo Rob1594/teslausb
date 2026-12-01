@@ -1,0 +1,236 @@
+/* Dashcam archive viewer. Night-road palette: asphalt, lane paint, sodium
+   street lamps (Sentry), windshield glass (Saved). Road-sign type (DIN on
+   Apple devices, Bahnschrift on Windows). */
+:root {
+  --asphalt: #1b222c;
+  --shoulder: #232c38;
+  --kerb: #2e3947;
+  --paint: #e9eef3;
+  --fog: #8c99aa;
+  --sodium: #f3a83b;
+  --glass: #63c7e6;
+  --drive: #b7c2cf;
+  --brake: #e5534b;
+  --rail: 360px;
+  --sign: "DIN Alternate", "DIN 2014", "Bahnschrift", "Barlow", system-ui,
+          -apple-system, "Segoe UI", sans-serif;
+  --text: -apple-system, system-ui, "Segoe UI", Roboto, sans-serif;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--asphalt);
+  color: var(--paint);
+  font: 15px/1.45 var(--text);
+  -webkit-font-smoothing: antialiased;
+}
+button, input { font: inherit; color: inherit; }
+a { color: var(--glass); }
+:focus-visible { outline: 2px solid var(--sodium); outline-offset: 2px; }
+[hidden] { display: none !important; }
+
+/* ------------------------------------------------------------ top bar */
+.bar {
+  display: flex; align-items: center; gap: 20px;
+  padding: 12px 20px;
+  padding-top: max(12px, env(safe-area-inset-top));
+  border-bottom: 1px solid var(--kerb);
+}
+.brand {
+  margin: 0; font: 600 20px/1 var(--sign); letter-spacing: .01em;
+}
+.filters { display: flex; gap: 4px; }
+.filters button, .cluster button, .cams button {
+  background: none; border: 1px solid transparent; border-radius: 6px;
+  padding: 5px 11px; cursor: pointer; color: var(--fog);
+}
+.filters button[aria-pressed="true"], .cluster button[aria-pressed="true"],
+.cams button[aria-pressed="true"] {
+  color: var(--paint); border-color: var(--kerb); background: var(--shoulder);
+}
+.filters button:hover, .cluster button:hover, .cams button:hover { color: var(--paint); }
+.status { margin: 0 0 0 auto; color: var(--fog); font-size: 13px; text-align: right; }
+.status .busy { color: var(--sodium); }
+
+/* ------------------------------------------------------------ layout */
+.layout {
+  display: grid;
+  grid-template-columns: var(--rail) minmax(0, 1fr);
+  grid-template-areas: "rail player";
+  height: calc(100% - 57px);
+}
+.player { grid-area: player; padding: 18px 24px 24px; overflow: auto; }
+.rail {
+  grid-area: rail; overflow: auto; border-right: 1px solid var(--kerb);
+  padding-bottom: 24px;
+}
+
+/* ------------------------------------------------------------ event list */
+.days { list-style: none; margin: 0; padding: 0; }
+.day > h3 {
+  position: sticky; top: 0; z-index: 1; margin: 0;
+  display: flex; align-items: baseline; gap: 10px;
+  padding: 16px 20px 8px; background: var(--asphalt);
+  font: 600 22px/1 var(--sign);
+}
+.day > h3 small { font: 13px var(--text); color: var(--fog); }
+.events { list-style: none; margin: 0; padding: 0 8px; }
+.event {
+  display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 12px;
+  align-items: center; width: 100%; padding: 8px 12px 8px 14px;
+  background: none; border: 0; border-radius: 8px; text-align: left;
+  cursor: pointer; position: relative;
+}
+.event::before {
+  content: ""; position: absolute; left: 4px; top: 12px; bottom: 12px;
+  width: 3px; border-radius: 2px; background: var(--drive);
+}
+.event[data-kind="sentry"]::before { background: var(--sodium); }
+.event[data-kind="saved"]::before { background: var(--glass); }
+.event:hover { background: var(--shoulder); }
+.event[aria-current="true"] { background: var(--kerb); }
+.event img {
+  width: 112px; aspect-ratio: 1.55; object-fit: cover; border-radius: 4px;
+  background: var(--shoulder); display: block;
+}
+.event .t { font: 600 19px/1.1 var(--sign); font-variant-numeric: tabular-nums; }
+.event .p { color: var(--paint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.event .r { color: var(--fog); font-size: 13px; }
+.note { color: var(--fog); font-size: 13px; padding: 16px 20px 0; margin: 0; }
+
+/* ------------------------------------------------------------ player */
+.eventhead {
+  display: flex; align-items: flex-end; justify-content: space-between;
+  gap: 16px; margin-bottom: 12px;
+}
+.eventhead h2 { margin: 0; font: 600 26px/1.1 var(--sign); }
+.when { margin: 4px 0 0; color: var(--fog); }
+.when .kind { font-weight: 600; }
+.when .kind.sentry { color: var(--sodium); }
+.when .kind.saved { color: var(--glass); }
+.links { display: flex; gap: 16px; font-size: 14px; white-space: nowrap; }
+
+.stage {
+  --ratio: var(--mosaic-ratio, 2.317);
+  width: min(100%, calc((100vh - 250px) * var(--ratio)));
+  position: relative; overflow: hidden; background: #000;
+  aspect-ratio: var(--mosaic-ratio, 2.317); border-radius: 6px; cursor: zoom-in;
+}
+.stage.zoomed { cursor: zoom-out; --ratio: var(--tile-ratio, 1.544); aspect-ratio: var(--tile-ratio, 1.544); }
+.stage video {
+  position: absolute; left: 0; top: 0; width: 100%; height: auto; display: block;
+  aspect-ratio: var(--mosaic-ratio, 2.317);
+  transform-origin: 0 0; transition: transform .25s ease;
+}
+@media (prefers-reduced-motion: reduce) { .stage video { transition: none; } }
+.tiles {
+  position: absolute; inset: 0; display: grid;
+  grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(2, 1fr);
+  pointer-events: none;
+}
+.tiles span {
+  align-self: end; justify-self: start; margin: 8px; padding: 2px 7px;
+  font-size: 12px; border-radius: 4px; background: rgba(27, 34, 44, .72);
+  color: var(--paint);
+}
+.stage.zoomed .tiles { display: none; }
+.zoomlabel, .buffering, .empty {
+  position: absolute; margin: 0; padding: 3px 9px; border-radius: 4px;
+  background: rgba(27, 34, 44, .78); font-size: 13px;
+}
+.zoomlabel { left: 10px; bottom: 10px; }
+.buffering { right: 10px; top: 10px; color: var(--sodium); }
+.empty {
+  inset: 0; display: grid; place-items: center; background: var(--shoulder);
+  border-radius: 0; font-size: 15px; color: var(--fog); padding: 24px; text-align: center;
+}
+
+.controls {
+  display: flex; align-items: center; gap: 14px; margin-top: 12px; flex-wrap: wrap;
+}
+.play {
+  width: 44px; height: 44px; flex: none; border-radius: 50%; border: 0;
+  background: var(--paint); color: var(--asphalt); cursor: pointer;
+  display: grid; place-items: center;
+}
+.play svg { width: 22px; height: 22px; fill: currentColor; }
+.clock { display: flex; flex-direction: column; min-width: 128px; }
+.clock span:first-child {
+  font: 600 28px/1 var(--sign); font-variant-numeric: tabular-nums; white-space: nowrap;
+  letter-spacing: .01em;
+}
+.clock .pos { color: var(--fog); font-size: 12px; font-variant-numeric: tabular-nums; }
+.seek { position: relative; flex: 1 1 240px; min-width: 180px; height: 28px; }
+.seek input {
+  position: absolute; inset: 0; width: 100%; margin: 0;
+  -webkit-appearance: none; appearance: none; background: none; cursor: pointer;
+}
+.seek input::-webkit-slider-runnable-track {
+  height: 4px; border-radius: 2px;
+  background: linear-gradient(to right, var(--paint) var(--p, 0%), var(--kerb) var(--p, 0%));
+}
+.seek input::-moz-range-track { height: 4px; border-radius: 2px; background: var(--kerb); }
+.seek input::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--paint); }
+.seek input::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 16px; height: 16px; margin-top: -6px;
+  border-radius: 50%; background: var(--paint); border: 0;
+}
+.seek input::-moz-range-thumb {
+  width: 16px; height: 16px; border-radius: 50%; background: var(--paint); border: 0;
+}
+.marks { position: absolute; left: 8px; right: 8px; top: 0; bottom: 0; pointer-events: none; }
+.marks i {
+  position: absolute; top: 4px; width: 3px; height: 8px; margin-left: -1px;
+  background: var(--sodium); border-radius: 1px;
+}
+.marks i.gap { background: var(--asphalt); top: 12px; height: 4px; width: 2px; }
+.cluster { display: flex; gap: 2px; }
+.text {
+  background: none; border: 1px solid var(--kerb); border-radius: 6px;
+  padding: 6px 12px; cursor: pointer; white-space: nowrap;
+}
+.text:hover { background: var(--shoulder); }
+.camrow { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+.cams { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; flex: 1; }
+.camrow .text { margin-left: auto; }
+.player.fs { background: var(--asphalt); padding: 16px 24px; }
+.player.fs .stage { width: min(100%, calc((100vh - 170px) * var(--ratio))); margin: 0 auto; }
+
+/* ------------------------------------------------------------ narrow */
+@media (max-width: 860px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr); grid-template-areas: "player" "rail";
+    height: auto;
+  }
+  .player { padding: 10px 12px 12px; overflow: visible; border-bottom: 1px solid var(--kerb); }
+  .rail { border-right: 0; overflow: visible; }
+  .bar { flex-wrap: wrap; gap: 4px 12px; padding: 10px 12px 8px; }
+  .brand { font-size: 18px; }
+  .filters button { padding: 4px 9px; }
+  .status { flex-basis: 100%; text-align: left; margin: 0; font-size: 12px; }
+  .eventhead { display: block; margin-bottom: 8px; }
+  .eventhead h2 { font-size: 20px; }
+  .when { font-size: 13px; margin-top: 2px; }
+  .links { margin-top: 4px; gap: 14px; font-size: 13px; }
+  .stage { width: 100%; border-radius: 4px; }
+  .controls { gap: 10px; margin-top: 8px; flex-wrap: wrap; }
+  .text { padding: 5px 10px; font-size: 14px; }
+  .camrow .text { display: none; }
+  .seek { order: 5; flex-basis: 100%; height: 24px; }
+  .clock { min-width: 0; flex: 1 0 auto; }
+  .controls #to-trigger { margin-left: auto; }
+  .clock span:first-child { font-size: 22px; }
+  .play { width: 40px; height: 40px; }
+  .cluster button { padding: 4px 8px; }
+  .camrow { margin-top: 4px; }
+  .cams { flex-wrap: nowrap; overflow-x: auto; gap: 2px; scrollbar-width: none;
+          -webkit-overflow-scrolling: touch; }
+  .cams::-webkit-scrollbar { display: none; }
+  .cams button { padding: 4px 9px; font-size: 13px; white-space: nowrap; flex: none; }
+  .tiles span { font-size: 10px; margin: 4px; padding: 1px 5px; }
+  .day > h3 { padding: 14px 14px 6px; font-size: 20px; }
+  .events { padding: 0 4px; }
+  .event { grid-template-columns: 96px minmax(0, 1fr); }
+  .event img { width: 96px; }
+}

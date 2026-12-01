@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#1b222c">
+<title>Dashcam archive</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="bar">
+  <h1 class="brand">Dashcam archive</h1>
+  <div class="filters" role="group" aria-label="Show">
+    <button type="button" data-kind="all" aria-pressed="true">All</button>
+    <button type="button" data-kind="sentry" aria-pressed="false">Sentry</button>
+    <button type="button" data-kind="saved" aria-pressed="false">Saved</button>
+    <button type="button" data-kind="recent" aria-pressed="false" hidden>Drives</button>
+  </div>
+  <p class="status" id="status" aria-live="polite"></p>
+</header>
+
+<main class="layout">
+  <section class="player" id="player" aria-label="Player">
+    <div class="eventhead">
+      <div>
+        <h2 id="place">Pick an event</h2>
+        <p id="when" class="when"></p>
+      </div>
+      <nav class="links" aria-label="Event links">
+        <a id="map-link" target="_blank" rel="noopener" hidden>Map</a>
+        <a id="download-link" download hidden>Download</a>
+        <a id="original-link" target="_blank" rel="noopener">Originals</a>
+      </nav>
+    </div>
+
+    <div class="stage" id="stage" tabindex="0" aria-label="Video. Click a camera to zoom in.">
+      <video id="video" playsinline muted preload="metadata"></video>
+      <div class="tiles" id="tiles" aria-hidden="true"></div>
+      <p class="zoomlabel" id="zoomlabel" hidden></p>
+      <p class="buffering" id="buffering" hidden>Loading video</p>
+      <p class="empty" id="empty" hidden></p>
+    </div>
+
+    <div class="controls">
+      <button type="button" id="play" class="play" aria-label="Play">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path id="play-icon" d="M8 5v14l11-7z"/></svg>
+      </button>
+      <div class="clock" aria-live="off">
+        <span id="clock-time">--:--:--</span>
+        <span id="clock-pos" class="pos"></span>
+      </div>
+      <div class="seek">
+        <input type="range" id="seek" min="0" max="1" step="0.1" value="0" aria-label="Position">
+        <div class="marks" id="marks" aria-hidden="true"></div>
+      </div>
+      <div class="cluster" role="group" aria-label="Speed">
+        <button type="button" data-rate="1" aria-pressed="true">1×</button>
+        <button type="button" data-rate="2" aria-pressed="false">2×</button>
+        <button type="button" data-rate="4" aria-pressed="false">4×</button>
+      </div>
+      <button type="button" id="to-trigger" class="text">Jump to event</button>
+    </div>
+    <div class="camrow">
+      <div class="cams" id="cams" role="group" aria-label="Camera"></div>
+      <button type="button" id="fullscreen" class="text" hidden>Full screen</button>
+    </div>
+  </section>
+
+  <aside class="rail" aria-label="Events">
+    <ol class="days" id="days"></ol>
+    <p class="note" id="note"></p>
+  </aside>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

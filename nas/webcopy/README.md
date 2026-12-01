@@ -1,0 +1,30 @@
+# Web copies of archived dashcam events
+
+TeslaCam clips are six separate camera files per minute, written by the car
+with the file index at the end. Players that load all six at once stall at
+every minute boundary, especially over a VPN. This app runs on the archive
+server and makes one streaming-friendly video per Saved/Sentry event, with
+all six cameras in a 3x2 grid, plus a small viewer page for them.
+
+- `builder.py` scans the archive (mounted read-only) every 10 minutes. For
+  each event it re-encodes the cameras into one H.264 grid video (24 fps,
+  index at the front), trims overlapping minutes, records the real clock
+  time of every part, and writes `copies/<event>/web.mp4`, `thumb.jpg` and
+  `meta.json`, then `copies/index.json` and `copies/status.json`.
+  An event is built once its files have been unchanged for 10 minutes, so
+  an archive still copying isn't caught half-way. Changed events are rebuilt.
+- `viewer/` is a static page: events by day, filters, one player, click a
+  camera (or press 1-6) to zoom it, 0 or Esc for all cameras, space to
+  play, arrows to skip 5 s or change event. Sentry and Saved events start
+  10 seconds before the moment that triggered them.
+- `nginx.conf` serves the viewer and the copies, read-only.
+- `compose.yaml` runs both (TrueNAS: Apps > Install via YAML).
+
+Encrypted clips (firmware 2026.20+) can't be read here and are only counted.
+The originals are never changed; the copies folder can be deleted at any time
+and will be rebuilt.
+
+There is no login: keep port 5001 on the home network or a private VPN.
+
+Tests: `python3 -m pytest tests/test_webcopy_builder.py` (needs ffmpeg for
+the end-to-end test).

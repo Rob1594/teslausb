@@ -1,0 +1,40 @@
+# TrueNAS custom app (Apps > Discover Apps > Install via YAML), or plain
+# `docker compose up -d` on any Docker host. Change the three host paths:
+#   ARCHIVE  - the TeslaCam share TeslaUSB archives to (mounted read-only)
+#   APP      - a folder holding this directory's files (builder.py, viewer/,
+#              nginx.conf)
+#   COPIES   - an empty folder for the web copies
+# PUID/PGID must be able to read ARCHIVE and write COPIES.
+services:
+  builder:
+    image: alpine:3.20
+    container_name: teslacam-web-builder
+    command: >
+      sh -c "apk add --no-cache python3 ffmpeg su-exec >/dev/null &&
+             exec su-exec $${PUID}:$${PGID} python3 -u /app/builder.py"
+    environment:
+      - PUID=3006
+      - PGID=3007
+      - TZ=America/New_York
+      - WEBCOPY_INTERVAL=600
+      - WEBCOPY_QUIET=600
+      - WEBCOPY_TILE=800x518
+      - WEBCOPY_CRF=24
+    volumes:
+      - /mnt/App_Fast_Pool/TeslaCam:/media:ro
+      - /mnt/App_Fast_Pool/teslacam-web/app:/app:ro
+      - /mnt/App_Fast_Pool/teslacam-web/copies:/web/copies
+    cpus: 6
+    mem_limit: 3g
+    restart: unless-stopped
+
+  web:
+    image: nginx:1.27-alpine
+    container_name: teslacam-web
+    volumes:
+      - /mnt/App_Fast_Pool/teslacam-web/app/viewer:/usr/share/nginx/html:ro
+      - /mnt/App_Fast_Pool/teslacam-web/app/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - /mnt/App_Fast_Pool/teslacam-web/copies:/web/copies:ro
+    ports:
+      - "5001:80"
+    restart: unless-stopped
