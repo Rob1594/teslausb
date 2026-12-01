@@ -537,8 +537,11 @@ function archive_teslacam_clips () {
       mv "${sentrylist}.drives" "${sentrylist}"
       log "Kept the driving minutes of RecentClips: $(wc -l < "${sentrylist}") of $before_count file(s) to archive"
     else
-      log "Couldn't check RecentClips for driving; archiving all of them"
-      rm -f "${sentrylist}.drives"
+      # Don't fall back to copying hours of parked footage: skip RecentClips
+      # this time and archive the events.
+      log "Couldn't check RecentClips for driving; skipping them this time"
+      grep -v -E '^(EncryptedClips/)?RecentClips/' "${sentrylist}" > "${sentrylist}.drives" || true
+      mv "${sentrylist}.drives" "${sentrylist}"
     fi
   fi
 
