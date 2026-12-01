@@ -34,6 +34,11 @@ Encrypted clips (firmware 2026.20+) can't be read here and are only counted.
 The originals are never changed; the copies folder can be deleted at any time
 and will be rebuilt.
 
+`prune-drives.sh ARCHIVE_ROOT [DAYS]` deletes everyday drives (RecentClips
+day folders) older than DAYS (default 90) from the archive; run it daily from
+cron. Saved and Sentry events are never touched, and the builder removes the
+web copies of pruned drives on its next scan.
+
 There is no login: keep port 5001 on the home network or a private VPN.
 
 Tests: `python3 -m pytest tests/test_webcopy_builder.py` (needs ffmpeg for

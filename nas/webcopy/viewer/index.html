@@ -68,9 +68,11 @@
         <span id="clock-time">--:--:--</span>
         <span id="clock-pos" class="pos"></span>
       </div>
-      <div class="seek">
+      <div class="seek" id="seekwrap">
+        <svg class="graph" id="graph" preserveAspectRatio="none" aria-hidden="true"></svg>
         <input type="range" id="seek" min="0" max="1" step="0.1" value="0" aria-label="Position">
         <div class="marks" id="marks" aria-hidden="true"></div>
+        <p class="graphtip" id="graphtip" hidden></p>
       </div>
       <div class="cluster" role="group" aria-label="Speed">
         <button type="button" data-rate="1" aria-pressed="true">1×</button>

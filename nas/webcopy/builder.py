@@ -46,7 +46,7 @@ import urllib.parse
 import urllib.request
 
 BUILD_VERSION = 1
-TELEMETRY_VERSION = 1
+TELEMETRY_VERSION = 2   # telemetry + preview clip; bump to redo them
 TELEMETRY_STEP = 0.25     # seconds between HUD samples
 G = 9.80665
 
@@ -503,6 +503,29 @@ def concat_pieces(pieces, out_path):
         raise RuntimeError(res.stderr.decode("utf-8", "replace")[-400:])
 
 
+def make_preview(folder, out_path):
+    """Tesla's 10 s event.mp4 (MPEG-4 Part 2, which browsers can't play) as a
+    small H.264 clip for hover previews."""
+    src = os.path.join(folder, "event.mp4")
+    if not os.path.isfile(src):
+        return False
+    tmp = out_path + ".part"
+    res = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", src, "-an",
+         "-vf", "scale=320:-2", "-c:v", "libx264", "-preset", "veryfast",
+         "-crf", "28", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+         "-f", "mp4", tmp],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+    if res.returncode != 0:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return False
+    os.replace(tmp, out_path)
+    return True
+
+
 def make_thumb(folder, video_path, at, tile, out_path):
     src = os.path.join(folder, "thumb.png")
     if os.path.isfile(src):
@@ -676,6 +699,11 @@ class Builder(object):
             meta["end_city"] = self.geocoder.place(*summary["end_pos"])
         if meta.get("lat") is None and summary.get("start_pos"):
             meta["lat"], meta["lon"] = summary["start_pos"]
+        preview = os.path.join(dest, "preview.mp4")
+        if make_preview(job["folder"], preview):
+            meta["preview"] = "%s/preview.mp4" % job["id"]
+        else:
+            meta.pop("preview", None)
         meta["telemetry_version"] = TELEMETRY_VERSION
         write_json(os.path.join(dest, "meta.json"), meta)
         return meta
@@ -774,6 +802,22 @@ class Builder(object):
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
+    def prune_drives(self, jobs_by_id):
+        """Remove web copies of drives whose clips are gone from the archive
+        (everyday drives are only kept for a while). Event copies stay."""
+        try:
+            names = os.listdir(self.output)
+        except OSError:
+            return
+        for name in names:
+            if not name.startswith("recent-") or name in jobs_by_id:
+                continue
+            path = os.path.join(self.output, name)
+            meta = load_json(os.path.join(path, "meta.json"), None)
+            if meta and meta.get("kind") == "recent":
+                shutil.rmtree(path, ignore_errors=True)
+                log("removed web copy %s (drive no longer in the archive)" % name)
+
     def write_index(self, jobs_by_id):
         events = []
         for cid in sorted(jobs_by_id):
@@ -811,6 +855,7 @@ class Builder(object):
                 waiting += 1
                 continue
             todo.append((job, sig))
+        self.prune_drives(by_id)
         self.write_index(by_id)
         built = 0
         for n, (job, sig) in enumerate(todo):

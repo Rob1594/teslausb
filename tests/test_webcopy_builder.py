@@ -174,3 +174,29 @@ def test_recent_clips_keep_only_driving_minutes(tmp_path):
                                        "recent-2026-01-02_10-00-00"]
     assert [s["stamp"] for s in jobs[1]["segments"]] == [
         "2026-01-02_10-00-00", "2026-01-02_10-01-00"]
+
+
+def test_prune_drives_only_removes_orphaned_drive_copies(tmp_path):
+    out = tmp_path / "out"
+    for cid, kind in (("recent-2026-01-02_10-00-00", "recent"),
+                      ("recent-2026-01-03_10-00-00", "recent"),
+                      ("sentry-2026-01-02_10-00-00", "sentry")):
+        (out / cid).mkdir(parents=True)
+        (out / cid / "meta.json").write_text(json.dumps({"kind": kind}))
+    b = wb.Builder(str(tmp_path / "media"), str(out))
+    b.prune_drives({"recent-2026-01-03_10-00-00": {}})
+    assert sorted(os.listdir(out)) == ["recent-2026-01-03_10-00-00",
+                                       "sentry-2026-01-02_10-00-00"]
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+def test_make_preview_converts_tesla_event_clip(tmp_path):
+    subprocess.check_call(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                           "testsrc=size=640x416:rate=6:duration=2", "-c:v", "mpeg4",
+                           str(tmp_path / "event.mp4")])
+    out = tmp_path / "preview.mp4"
+    assert wb.make_preview(str(tmp_path), str(out))
+    probe = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries",
+                                     "stream=codec_name,width", "-of", "csv=p=0", str(out)])
+    assert probe.decode().strip() == "h264,320"
+    assert not wb.make_preview(str(tmp_path / "nope"), str(out))

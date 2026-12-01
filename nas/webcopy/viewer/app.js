@@ -21,6 +21,7 @@
   var G_RANGE = 0.8;  // g at the edge of the g-ball
 
   var $ = function (id) { return document.getElementById(id); };
+  var canHover = window.matchMedia && window.matchMedia("(hover: hover)").matches;
   var video = $("video"), stage = $("stage"), seek = $("seek");
   var state = { events: [], kind: "all", current: null, zoom: -1, generated: 0,
                 seeking: false, tel: null, telIdx: -1, map: null, layers: null };
@@ -77,10 +78,18 @@
     var mi = m / MILE;
     return (mi < 10 ? mi.toFixed(1) : Math.round(mi).toString());
   }
+  function tripMinutes(ev) {
+    var a = parseLocal(ev.start), b = parseLocal(ev.end);
+    return a && b ? Math.max(1, Math.round((b - a) / 60000)) : Math.round(ev.duration / 60);
+  }
+  function minutesText(m) {
+    if (m < 60) return m + " min";
+    return Math.floor(m / 60) + " h " + (m % 60 ? (m % 60) + " min" : "");
+  }
   function rowDetail(ev) {
     if (ev.kind === "recent" && ev.has_telemetry) {
-      return miles(ev.distance_m) + " mi, top " + Math.round(ev.max_speed * MPH) +
-        " mph, " + mmss(ev.duration);
+      return miles(ev.distance_m) + " mi in " + minutesText(tripMinutes(ev)).trim() +
+        ", top " + Math.round(ev.max_speed * MPH) + " mph";
     }
     return reasonText(ev) + ", " + mmss(ev.duration);
   }
@@ -139,7 +148,22 @@
         img.alt = "";
         img.loading = "lazy";
         img.src = COPIES + ev.thumb;
-        b.appendChild(img);
+        var thumb = el("span", "thumb");
+        thumb.appendChild(img);
+        if (ev.preview && canHover) {
+          b.addEventListener("mouseenter", function () {
+            if (thumb.querySelector("video")) return;
+            var v = el("video");
+            v.muted = true; v.loop = true; v.playsInline = true; v.autoplay = true;
+            v.src = COPIES + ev.preview;
+            thumb.appendChild(v);
+          });
+          b.addEventListener("mouseleave", function () {
+            var v = thumb.querySelector("video");
+            if (v) { v.removeAttribute("src"); v.load(); thumb.removeChild(v); }
+          });
+        }
+        b.appendChild(thumb);
         var info = el("div");
         info.appendChild(el("div", "t", timeOf(parseLocal(ev.trigger || ev.start), false)));
         info.appendChild(el("div", "p", place(ev)));
@@ -239,8 +263,9 @@
     var start = parseLocal(ev.start), trig = parseLocal(ev.trigger || "");
     var what;
     if (ev.kind === "recent") {
-      what = ev.has_telemetry ? ", " + miles(ev.distance_m) + " miles from " +
-        timeOf(start, false) + " to " + timeOf(parseLocal(ev.end), false) + ". " : ". ";
+      what = ev.has_telemetry ? ", " + miles(ev.distance_m) + " miles in " +
+        minutesText(tripMinutes(ev)).trim() + ", " + timeOf(start, false) + " to " +
+        timeOf(parseLocal(ev.end), false) + ". " : ". ";
     } else {
       what = ", " + reasonText(ev).replace(/^./, function (c) { return c.toLowerCase(); }) +
         (trig ? " at " + timeOf(trig, true) : "") + ". ";
@@ -277,6 +302,8 @@
     state.tel = null;
     state.telIdx = -1;
     $("hud").hidden = true;
+    $("graph").textContent = "";
+    $("seekwrap").classList.remove("graph");
     renderTrip(ev);
     if (ev.telemetry) {
       fetch(COPIES + ev.telemetry, { cache: "force-cache" })
@@ -285,6 +312,7 @@
           if (state.current !== ev || !tel) return;
           state.tel = tel;
           drawRoute(ev, tel);
+          drawGraph(ev, tel);
           update();
         })
         .catch(function () {});
@@ -335,6 +363,71 @@
     }
   }
 
+  // ------------------------------------------------------------- speed graph
+  var SVGNS = "http://www.w3.org/2000/svg";
+  function svgEl(tag, attrs) {
+    var e = document.createElementNS(SVGNS, tag);
+    for (var k in attrs) e.setAttribute(k, attrs[k]);
+    return e;
+  }
+
+  function drawGraph(ev, tel) {
+    var graph = $("graph");
+    graph.textContent = "";
+    var dur = ev.duration || 1, W = 1000, H = 40, top = Math.max(ev.max_speed || 0, 20);
+    graph.setAttribute("viewBox", "0 0 " + W + " " + H);
+    // Downsample to about one point per 1/600 of the video, splitting at gaps.
+    var step = Math.max(1, Math.floor(tel.t.length / 600));
+    var cur = "", firstX = 0, lastX = 0, lastT = -1;
+    function close() {
+      if (!cur) return;
+      graph.appendChild(svgEl("path", { d: "M" + firstX.toFixed(1) + " " + H + " L" + cur.slice(1) +
+        " L" + lastX.toFixed(1) + " " + H + " Z", "class": "area" }));
+      graph.appendChild(svgEl("path", { d: cur, "class": "line" }));
+      cur = "";
+    }
+    for (var i = 0; i < tel.t.length; i += step) {
+      var x = tel.t[i] / dur * W, y = H - Math.min(1, tel.spd[i] / top) * (H - 3);
+      if (lastT >= 0 && tel.t[i] - lastT > 3) close();
+      if (!cur) firstX = x;
+      cur += (cur ? " L" : "M") + x.toFixed(1) + " " + y.toFixed(1);
+      lastX = x; lastT = tel.t[i];
+    }
+    close();
+    // Brake and Autopilot lanes along the bottom.
+    function lane(key, cls, y) {
+      var start = -1;
+      for (var j = 0; j <= tel.t.length; j++) {
+        var on = j < tel.t.length && tel[key][j];
+        if (on && start < 0) start = j;
+        if (!on && start >= 0) {
+          var x1 = tel.t[start] / dur * W, x2 = tel.t[j - 1] / dur * W + 1;
+          graph.appendChild(svgEl("rect", { x: x1.toFixed(1), y: y, width: Math.max(1.5, x2 - x1).toFixed(1),
+                                             height: 2, "class": cls }));
+          start = -1;
+        }
+      }
+    }
+    lane("ap", "ap", H - 2);
+    lane("brk", "brk", H - 2);
+    $("seekwrap").classList.add("graph");
+  }
+
+  function graphHover(e) {
+    var ev = state.current, tel = state.tel, tip = $("graphtip");
+    if (!ev || !tel) { tip.hidden = true; return; }
+    var r = $("seekwrap").getBoundingClientRect();
+    var frac = Math.max(0, Math.min(1, (e.clientX - r.left - 8) / (r.width - 16)));
+    var t = frac * ev.duration;
+    var i = telIndex(t);
+    var d = wallClock(ev, t);
+    if (i < 0 && !d) { tip.hidden = true; return; }
+    tip.textContent = (i >= 0 ? Math.round(tel.spd[i] * MPH) + " mph" : "Parked") +
+      (d ? " at " + timeOf(d, true) : "");
+    tip.style.left = (8 + frac * (r.width - 16)) + "px";
+    tip.hidden = false;
+  }
+
   // ------------------------------------------------------------- map + stats
   function ensureMap() {
     if (state.map || !window.L) return state.map;
@@ -367,12 +460,15 @@
     if (trip.hidden) return;
     if (ev.has_telemetry) {
       stat(dl, "Distance", miles(ev.distance_m), "mi");
+      var mins = tripMinutes(ev);
+      if (mins < 60) stat(dl, "Time", String(mins), "min");
+      else stat(dl, "Time", Math.floor(mins / 60) + ":" + ("0" + (mins % 60)).slice(-2), "h");
       stat(dl, "Top speed", String(Math.round(ev.max_speed * MPH)), "mph");
       stat(dl, "Average moving", String(Math.round(ev.avg_speed * MPH)), "mph");
       stat(dl, "Hardest cornering", ev.max_lat_g.toFixed(2), "g");
       stat(dl, "Hardest braking", ev.max_brake_g.toFixed(2), "g");
       stat(dl, "Quickest launch", ev.max_accel_g.toFixed(2), "g");
-      if (ev.autopilot_share) stat(dl, "On Autopilot", String(Math.round(ev.autopilot_share * 100)), "%");
+      stat(dl, "On Autopilot", String(Math.round((ev.autopilot_share || 0) * 100)), "%");
     } else {
       stat(dl, "Where", place(ev), null, true);
       stat(dl, "Footage", mmss(ev.duration), null);
@@ -565,6 +661,8 @@
     update();
   });
   seek.addEventListener("change", function () { state.seeking = false; });
+  $("seekwrap").addEventListener("mousemove", graphHover);
+  $("seekwrap").addEventListener("mouseleave", function () { $("graphtip").hidden = true; });
   ["timeupdate", "play", "pause", "seeked", "ended", "loadedmetadata"].forEach(function (n) {
     video.addEventListener(n, update);
   });

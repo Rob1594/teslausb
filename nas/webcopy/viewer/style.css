@@ -91,9 +91,12 @@ a { color: var(--glass); }
 .event[data-kind="recent"]::before { background: var(--drive); }
 .event:hover { background: var(--shoulder); }
 .event[aria-current="true"] { background: var(--kerb); }
-.event img {
-  width: 112px; aspect-ratio: 1.55; object-fit: cover; border-radius: 4px;
-  background: var(--shoulder); display: block;
+.event .thumb {
+  position: relative; width: 112px; aspect-ratio: 1.55; border-radius: 4px;
+  overflow: hidden; background: var(--shoulder); display: block;
+}
+.event img, .event .thumb video {
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block;
 }
 .event .t { font: 600 19px/1.1 var(--sign); font-variant-numeric: tabular-nums; }
 .event .p { color: var(--paint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -164,8 +167,24 @@ a { color: var(--glass); }
 }
 .clock .pos { color: var(--fog); font-size: 12px; font-variant-numeric: tabular-nums; }
 .seek { position: relative; flex: 1 1 240px; min-width: 180px; height: 28px; }
+.seek.graph { height: 58px; }
+.seek .graph {
+  position: absolute; left: 8px; right: 8px; top: 0; height: 40px; width: calc(100% - 16px);
+  display: none; pointer-events: none;
+}
+.seek.graph .graph { display: block; }
+.graph .area { fill: rgba(99, 199, 230, .14); }
+.graph .line { fill: none; stroke: rgba(99, 199, 230, .8); stroke-width: 1.4;
+  vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.graph .brk { fill: var(--brake); }
+.graph .ap { fill: #4aa3ff; }
+.graphtip {
+  position: absolute; top: -26px; transform: translateX(-50%); margin: 0;
+  padding: 2px 8px; border-radius: 4px; background: var(--kerb); color: var(--paint);
+  font-size: 12px; white-space: nowrap; pointer-events: none; font-variant-numeric: tabular-nums;
+}
 .seek input {
-  position: absolute; inset: 0; width: 100%; margin: 0;
+  position: absolute; left: 0; right: 0; bottom: 0; height: 28px; width: 100%; margin: 0;
   -webkit-appearance: none; appearance: none; background: none; cursor: pointer;
 }
 .seek input::-webkit-slider-runnable-track {
@@ -181,7 +200,7 @@ a { color: var(--glass); }
 .seek input::-moz-range-thumb {
   width: 16px; height: 16px; border-radius: 50%; background: var(--paint); border: 0;
 }
-.marks { position: absolute; left: 8px; right: 8px; top: 0; bottom: 0; pointer-events: none; }
+.marks { position: absolute; left: 8px; right: 8px; bottom: 0; height: 28px; pointer-events: none; }
 .marks i {
   position: absolute; top: 4px; width: 3px; height: 8px; margin-left: -1px;
   background: var(--sodium); border-radius: 1px;
@@ -319,5 +338,7 @@ a { color: var(--glass); }
   .trip { grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 12px; }
   .map { height: 220px; }
   .stats dd { font-size: 20px; }
-  .event img { width: 96px; }
+  .event .thumb { width: 96px; }
+  .seek.graph { height: 52px; }
+  .seek .graph { height: 34px; }
 }
