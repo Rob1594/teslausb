@@ -131,3 +131,46 @@ def test_build_end_to_end(tmp_path, monkeypatch):
     assert wb.Builder(str(src), str(out)).run_once() == 0
     status = json.loads((out / "status.json").read_text())
     assert status["state"] == "idle" and status["ready"] == 1
+
+
+def test_sample_telemetry_axes_and_summary():
+    tl = [{"stamp": "a", "start": "2026-01-02T10:00:00", "offset": 0.0,
+           "duration": 2.0, "clip": 2.0}]
+    frames = []
+    for i in range(8):     # 4 fps for 2 s, heading east at ~10 m/s
+        frames.append({"gear": 1, "speed": 10.0, "accel_pedal": 30.0,
+                       "steering": 5.0, "blink_left": i < 4, "blink_right": False,
+                       "brake": False, "autopilot": 2, "lat": 40.0,
+                       "lon": -74.0 + i * 0.0000294, "heading": 90.0,
+                       "ax": 2.0, "ay": -4.9})
+    cols = wb.sample_telemetry(tl, {"a": frames})
+    assert len(cols["t"]) == 8 and cols["t"][-1] == 1.75
+    assert cols["gx"][0] == round(2.0 / wb.G, 3)          # right is positive
+    assert cols["gy"][0] == round(4.9 / wb.G, 3)          # speeding up is positive
+    assert cols["bl"][:4] == [1, 1, 1, 1] and cols["bl"][4] == 0
+    s = wb.summarize(cols)
+    assert s["has_telemetry"] and 15 < s["distance_m"] < 20
+    assert s["max_speed"] == 10.0 and s["autopilot_share"] == 1.0
+    assert s["start_pos"] == [40.0, -74.0] and s["max_accel_g"] > 0.4
+
+
+def test_summarize_without_telemetry():
+    assert wb.summarize(wb.sample_telemetry([], {})) == {"has_telemetry": False}
+
+
+def test_recent_clips_keep_only_driving_minutes(tmp_path):
+    import test_teslacam_sei as t
+    day = tmp_path / "media" / "RecentClips" / "2026-01-02"
+    day.mkdir(parents=True)
+    driving = t.mp4([t.sei_nal(t.proto())])
+    parked = t.mp4([t.slice_nal()])
+    for stamp, data in (("2026-01-02_10-00-00", driving), ("2026-01-02_10-01-00", driving),
+                        ("2026-01-02_10-02-00", parked), ("2026-01-02_12-00-00", driving)):
+        for cam in wb.CAMERAS:
+            (day / ("%s-%s.mp4" % (stamp, cam))).write_bytes(data)
+    b = wb.Builder(str(tmp_path / "media"), str(tmp_path / "out"))
+    jobs = b.jobs()
+    assert [j["id"] for j in jobs] == ["recent-2026-01-02_12-00-00",
+                                       "recent-2026-01-02_10-00-00"]
+    assert [s["stamp"] for s in jobs[1]["segments"]] == [
+        "2026-01-02_10-00-00", "2026-01-02_10-01-00"]

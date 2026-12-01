@@ -15,7 +15,7 @@ jobs:
       - name: Unit tests
         run: python -m pytest -v tests/
       - name: Check Python scripts run on the Pi's Python (3.5+)
-        run: vermin -t=3.5- --no-tips --violations run/wifi-manager run/teslausb-stats
+        run: vermin -t=3.5- --no-tips --violations run/wifi-manager run/teslausb-stats run/teslacam-sei
 
   shell:
     runs-on: ubuntu-latest

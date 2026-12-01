@@ -45,7 +45,7 @@ MAX_BODY = 4096
 SERVICES = {"archive": "teslausb", "gps": "gps-logger", "sense": "sensehat-logger"}
 # fork scripts that may not be installed yet on an older Pi
 NEW_BIN_SCRIPTS = ("wifi-manager", "teslausb-stats", "gps-logger", "sensehat-logger",
-                   "teslausb-tools")
+                   "teslausb-tools", "teslacam-sei")
 SENSE_MODES = ("gball", "run", "status", "off")
 
 SECRET_NAME = re.compile(r"(PASS|PSK|KEY|TOKEN|SECRET|VIN|EMAIL|WEBHOOK|_URL|_ID\b|USER)", re.I)

@@ -88,6 +88,7 @@ a { color: var(--glass); }
 }
 .event[data-kind="sentry"]::before { background: var(--sodium); }
 .event[data-kind="saved"]::before { background: var(--glass); }
+.event[data-kind="recent"]::before { background: var(--drive); }
 .event:hover { background: var(--shoulder); }
 .event[aria-current="true"] { background: var(--kerb); }
 .event img {
@@ -109,6 +110,7 @@ a { color: var(--glass); }
 .when .kind { font-weight: 600; }
 .when .kind.sentry { color: var(--sodium); }
 .when .kind.saved { color: var(--glass); }
+.when .kind.recent { color: var(--drive); }
 .links { display: flex; gap: 16px; font-size: 14px; white-space: nowrap; }
 
 .stage {
@@ -197,6 +199,80 @@ a { color: var(--glass); }
 .player.fs { background: var(--asphalt); padding: 16px 24px; }
 .player.fs .stage { width: min(100%, calc((100vh - 170px) * var(--ratio))); margin: 0 auto; }
 
+
+/* ------------------------------------------------------------ HUD */
+.hud {
+  position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 12px;
+  padding: 6px 14px; border-radius: 999px;
+  background: rgba(20, 26, 34, .86); backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  pointer-events: none; color: var(--paint);
+}
+.hud svg { display: block; }
+.hud .speed { display: flex; align-items: baseline; gap: 3px; min-width: 62px; justify-content: center; }
+.hud .speed b {
+  font: 600 30px/1 var(--sign); font-variant-numeric: tabular-nums;
+}
+.hud .speed small { font-size: 11px; color: var(--fog); }
+.hud .gear {
+  font: 600 17px/1 var(--sign); width: 22px; height: 22px; display: grid;
+  place-items: center; border-radius: 5px; border: 1px solid var(--kerb);
+}
+.hud .gear.r { color: var(--brake); border-color: var(--brake); }
+.hud .blinker { width: 20px; height: 20px; color: #3a4553; }
+.hud .blinker svg { width: 20px; height: 20px; fill: currentColor; }
+.hud .blinker.on { color: #4cd07d; }
+.hud .wheel { width: 22px; height: 22px; color: var(--fog); transition: color .2s; }
+.hud .wheel svg { width: 22px; height: 22px; }
+.hud .wheel.ap { color: #4aa3ff; }
+.hud .pedal {
+  width: 6px; height: 24px; border-radius: 3px; background: var(--kerb);
+  position: relative; overflow: hidden;
+}
+.hud .pedal i { position: absolute; left: 0; right: 0; bottom: 0; background: var(--paint); }
+.hud .pedal.brake i { background: var(--brake); height: 100% !important; }
+.hud .gball svg { width: 30px; height: 30px; }
+.hud .gball .ring { fill: none; stroke: #4a5666; stroke-width: 1.4; }
+.hud .gball .inner { stroke-dasharray: 2 2; }
+.hud .gball .cross { stroke: #39434f; stroke-width: 1; }
+.hud .gball .dot { fill: var(--sodium); }
+.stage.zoomed .hud { top: 12px; }
+
+/* ------------------------------------------------------------ trip */
+.trip {
+  display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(220px, 1fr);
+  gap: 18px; margin-top: 18px;
+}
+.map {
+  height: 280px; border-radius: 6px; background: var(--shoulder);
+  overflow: hidden;
+}
+.map .leaflet-control-attribution {
+  background: rgba(27, 34, 44, .75); color: var(--fog); font-size: 10px;
+}
+.map .leaflet-control-attribution a { color: var(--fog); }
+.map .leaflet-control-zoom a {
+  background: var(--shoulder); color: var(--paint); border-color: var(--kerb);
+}
+.map .leaflet-bar { border-color: var(--kerb); }
+.leaflet-container { font: inherit; background: var(--shoulder); }
+.map .leaflet-tile-pane {
+  filter: invert(1) hue-rotate(190deg) brightness(.82) contrast(.92) saturate(.3);
+}
+.stats {
+  margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 14px 18px;
+  align-content: start;
+}
+.stats div { border-top: 1px solid var(--kerb); padding-top: 8px; }
+.stats dt { color: var(--fog); font-size: 12.5px; }
+.stats dd {
+  margin: 2px 0 0; font: 600 24px/1.1 var(--sign); font-variant-numeric: tabular-nums;
+}
+.stats dd small { font: 13px var(--text); color: var(--fog); margin-left: 3px; }
+.stats .wide { grid-column: 1 / -1; }
+.stats .route { font: 15px/1.35 var(--text); }
+
 /* ------------------------------------------------------------ narrow */
 @media (max-width: 860px) {
   .layout {
@@ -232,5 +308,16 @@ a { color: var(--glass); }
   .day > h3 { padding: 14px 14px 6px; font-size: 20px; }
   .events { padding: 0 4px; }
   .event { grid-template-columns: 96px minmax(0, 1fr); }
+  .hud { top: 6px; gap: 7px; padding: 3px 9px; }
+  .hud .speed { min-width: 40px; }
+  .hud .speed b { font-size: 19px; }
+  .hud .speed small { font-size: 9px; }
+  .hud .gear { width: 16px; height: 16px; font-size: 12px; border-radius: 4px; }
+  .hud .blinker, .hud .blinker svg, .hud .wheel, .hud .wheel svg { width: 14px; height: 14px; }
+  .hud .pedal { height: 16px; width: 4px; }
+  .hud .gball svg { width: 20px; height: 20px; }
+  .trip { grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 12px; }
+  .map { height: 220px; }
+  .stats dd { font-size: 20px; }
   .event img { width: 96px; }
 }

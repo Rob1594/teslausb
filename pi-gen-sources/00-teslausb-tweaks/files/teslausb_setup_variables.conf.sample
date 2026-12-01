@@ -74,8 +74,12 @@ export SHARE_PASSWORD='password'
 # export SNAPSHOT_INTERVAL=480 # this number is in seconds
 
 # Uncomment this to archive RecentClips in addition to SavedClips, SentryClips
-# and track mode clips.
-#export ARCHIVE_RECENTCLIPS=true
+# and track mode clips. "true" archives everything in RecentClips, including
+# the hours the car records while parked in Sentry mode; "drives" archives
+# only the minutes recorded while driving (read from the telemetry Tesla
+# embeds in each clip). Encrypted RecentClips can't be checked and are all
+# archived.
+#export ARCHIVE_RECENTCLIPS=drives
 
 # SavedClips, SentryClips and track mode clips are archived by default, but
 # you can turn that off by uncommenting the settings below

@@ -6,6 +6,7 @@
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#1b222c">
 <title>Dashcam archive</title>
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -37,6 +38,23 @@
     <div class="stage" id="stage" tabindex="0" aria-label="Video. Click a camera to zoom in.">
       <video id="video" playsinline muted preload="metadata"></video>
       <div class="tiles" id="tiles" aria-hidden="true"></div>
+      <div class="hud" id="hud" hidden aria-label="Car">
+        <span class="blinker left" id="hud-bl" aria-label="Left blinker">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5 3 12l7 7v-4h8V9h-8z"/></svg>
+        </span>
+        <span class="gear" id="hud-gear">D</span>
+        <span class="speed"><b id="hud-speed">0</b><small>mph</small></span>
+        <span class="wheel" id="hud-wheel" title="Steering">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M3.5 11h6l2.5 2 2.5-2h6M12 13v7.5" fill="none" stroke="currentColor" stroke-width="2.2"/></svg>
+        </span>
+        <span class="pedal" id="hud-pedal" title="Accelerator and brake"><i id="hud-pedal-fill"></i></span>
+        <span class="gball" title="G-force">
+          <svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18" class="ring"/><circle cx="20" cy="20" r="9" class="ring inner"/><path d="M20 2v36M2 20h36" class="cross"/><circle id="hud-g" cx="20" cy="20" r="3.4" class="dot"/></svg>
+        </span>
+        <span class="blinker right" id="hud-br" aria-label="Right blinker">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5 7 7-7 7v-4H6V9h8z"/></svg>
+        </span>
+      </div>
       <p class="zoomlabel" id="zoomlabel" hidden></p>
       <p class="buffering" id="buffering" hidden>Loading video</p>
       <p class="empty" id="empty" hidden></p>
@@ -65,6 +83,10 @@
       <div class="cams" id="cams" role="group" aria-label="Camera"></div>
       <button type="button" id="fullscreen" class="text" hidden>Full screen</button>
     </div>
+    <section class="trip" id="trip" hidden aria-label="Drive">
+      <div class="map" id="map"></div>
+      <dl class="stats" id="stats"></dl>
+    </section>
   </section>
 
   <aside class="rail" aria-label="Events">
@@ -72,6 +94,7 @@
     <p class="note" id="note"></p>
   </aside>
 </main>
+<script src="vendor/leaflet/leaflet.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

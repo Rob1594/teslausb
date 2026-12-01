@@ -483,7 +483,11 @@ function archive_teslacam_clips () {
   then
     trackmodeclipsopt=("-o" "-path" "./TeslaTrackMode/*")
   fi
-  if [ "${ARCHIVE_RECENTCLIPS:-false}" = "true" ]
+  # ARCHIVE_RECENTCLIPS=true archives everything the car recorded;
+  # ARCHIVE_RECENTCLIPS=drives only the minutes recorded while driving (the
+  # car also fills RecentClips while parked in Sentry mode).
+  local -r recentclips="${ARCHIVE_RECENTCLIPS:-false}"
+  if [ "$recentclips" = "true" ] || [ "$recentclips" = "drives" ]
   then
     recentclipsopt=("-o" "-path" "./RecentClips/*")
   fi
@@ -501,7 +505,7 @@ function archive_teslacam_clips () {
     then
       encryptedclipsopt+=("-o" "-path" "./EncryptedClips/SentryClips/*")
     fi
-    if [ "${ARCHIVE_RECENTCLIPS:-false}" = "true" ]
+    if [ "$recentclips" = "true" ] || [ "$recentclips" = "drives" ]
     then
       encryptedclipsopt+=("-o" "-path" "./EncryptedClips/RecentClips/*")
     fi
@@ -521,6 +525,22 @@ function archive_teslacam_clips () {
 
   # Remove previously-archived files from the archive candidate list
   prunefile "${sentrylist}" "${sentrylist_archived}"
+
+  # Keep only the RecentClips minutes recorded while driving. Tesla embeds
+  # gear and speed in each driving clip; parked ones have none.
+  if [ "$recentclips" = "drives" ] && [ -s "${sentrylist}" ] && grep -q 'RecentClips/' "${sentrylist}"
+  then
+    local -r before_count=$(wc -l < "${sentrylist}")
+    if /root/bin/teslacam-sei drive-filter "$overlaymerged" /mutable/recentclips_drives.txt \
+        < "${sentrylist}" > "${sentrylist}.drives"
+    then
+      mv "${sentrylist}.drives" "${sentrylist}"
+      log "Kept the driving minutes of RecentClips: $(wc -l < "${sentrylist}") of $before_count file(s) to archive"
+    else
+      log "Couldn't check RecentClips for driving; archiving all of them"
+      rm -f "${sentrylist}.drives"
+    fi
+  fi
 
   # ${sentrylist} is now a list of files that haven't been archived yet.
   # Remove short recordings from this list. This requires following the

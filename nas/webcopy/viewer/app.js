@@ -16,11 +16,14 @@
     user_interaction_dashcam_launcher_action_tapped: "Saved from the screen"
   };
   var LEAD_IN = 10;   // start this many seconds before the event moment
+  var MPH = 2.23694, MILE = 1609.344;
+  var GEARS = ["P", "D", "R", "N"];
+  var G_RANGE = 0.8;  // g at the edge of the g-ball
 
   var $ = function (id) { return document.getElementById(id); };
   var video = $("video"), stage = $("stage"), seek = $("seek");
   var state = { events: [], kind: "all", current: null, zoom: -1, generated: 0,
-                seeking: false };
+                seeking: false, tel: null, telIdx: -1, map: null, layers: null };
 
   // ------------------------------------------------------------- helpers
   function el(tag, cls, text) {
@@ -57,13 +60,29 @@
     var r = ev.reason || "";
     if (REASONS[r]) return REASONS[r];
     if (r.indexOf("sentry_aware_accel") === 0) return REASONS.sentry_aware_accel;
-    if (!r) return KIND_NAMES[ev.kind] || "";
+    if (!r) return ev.kind === "recent" ? "Drive" : (KIND_NAMES[ev.kind] || "");
     r = r.replace(/^user_interaction_/, "").replace(/_/g, " ");
     return r.charAt(0).toUpperCase() + r.slice(1);
   }
   function place(ev) {
+    if (ev.kind === "recent") {
+      if (ev.city && ev.end_city && ev.city !== ev.end_city) return ev.city + " to " + ev.end_city;
+      if (ev.city || ev.end_city) return "Around " + (ev.city || ev.end_city);
+      return "Drive";
+    }
     if (ev.street && ev.city) return ev.street + ", " + ev.city;
     return ev.city || ev.street || "Unknown place";
+  }
+  function miles(m) {
+    var mi = m / MILE;
+    return (mi < 10 ? mi.toFixed(1) : Math.round(mi).toString());
+  }
+  function rowDetail(ev) {
+    if (ev.kind === "recent" && ev.has_telemetry) {
+      return miles(ev.distance_m) + " mi, top " + Math.round(ev.max_speed * MPH) +
+        " mph, " + mmss(ev.duration);
+    }
+    return reasonText(ev) + ", " + mmss(ev.duration);
   }
   function wallClock(ev, t) {
     var tl = ev.timeline || [];
@@ -98,7 +117,15 @@
     groups.forEach(function (g) {
       var li = el("li", "day");
       var h = el("h3", null, dayTitle(g.date));
-      h.appendChild(el("small", null, g.events.length + (g.events.length === 1 ? " event" : " events")));
+      var drives = g.events.filter(function (e) { return e.kind === "recent"; });
+      var others = g.events.length - drives.length;
+      var bits = [];
+      if (drives.length) {
+        var m = drives.reduce(function (a, e) { return a + (e.distance_m || 0); }, 0);
+        bits.push(drives.length + (drives.length === 1 ? " drive, " : " drives, ") + miles(m) + " mi");
+      }
+      if (others) bits.push(others + (others === 1 ? " event" : " events"));
+      h.appendChild(el("small", null, bits.join(", ")));
       li.appendChild(h);
       var ol = el("ol", "events");
       g.events.forEach(function (ev) {
@@ -116,7 +143,7 @@
         var info = el("div");
         info.appendChild(el("div", "t", timeOf(parseLocal(ev.trigger || ev.start), false)));
         info.appendChild(el("div", "p", place(ev)));
-        info.appendChild(el("div", "r", reasonText(ev) + ", " + mmss(ev.duration)));
+        info.appendChild(el("div", "r", rowDetail(ev)));
         b.appendChild(info);
         b.addEventListener("click", function () {
           open(ev, true);
@@ -210,9 +237,15 @@
     when.textContent = "";
     when.appendChild(el("span", "kind " + ev.kind, KIND_NAMES[ev.kind] || ev.kind));
     var start = parseLocal(ev.start), trig = parseLocal(ev.trigger || "");
-    when.appendChild(document.createTextNode(
-      ", " + reasonText(ev).replace(/^./, function (c) { return c.toLowerCase(); }) +
-      (trig ? " at " + timeOf(trig, true) : "") + ". " +
+    var what;
+    if (ev.kind === "recent") {
+      what = ev.has_telemetry ? ", " + miles(ev.distance_m) + " miles from " +
+        timeOf(start, false) + " to " + timeOf(parseLocal(ev.end), false) + ". " : ". ";
+    } else {
+      what = ", " + reasonText(ev).replace(/^./, function (c) { return c.toLowerCase(); }) +
+        (trig ? " at " + timeOf(trig, true) : "") + ". ";
+    }
+    when.appendChild(document.createTextNode(what +
       start.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" }) +
       ", " + mmss(ev.duration) + " of footage."));
     var map = $("map-link");
@@ -241,7 +274,158 @@
       if (play) video.play().catch(function () {});
     });
     seek.max = String(ev.duration || 1);
+    state.tel = null;
+    state.telIdx = -1;
+    $("hud").hidden = true;
+    renderTrip(ev);
+    if (ev.telemetry) {
+      fetch(COPIES + ev.telemetry, { cache: "force-cache" })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (tel) {
+          if (state.current !== ev || !tel) return;
+          state.tel = tel;
+          drawRoute(ev, tel);
+          update();
+        })
+        .catch(function () {});
+    }
     update();
+  }
+
+  // ------------------------------------------------------------- HUD
+  function telIndex(t) {
+    var tel = state.tel;
+    if (!tel || !tel.t.length) return -1;
+    var lo = 0, hi = tel.t.length - 1;
+    while (lo < hi) {
+      var mid = (lo + hi + 1) >> 1;
+      if (tel.t[mid] <= t) lo = mid; else hi = mid - 1;
+    }
+    return Math.abs(tel.t[lo] - t) <= 0.6 ? lo : -1;
+  }
+
+  function updateHud(t) {
+    var i = telIndex(t), hud = $("hud"), tel = state.tel;
+    if (i < 0) { hud.hidden = true; return; }
+    hud.hidden = false;
+    if (i === state.telIdx) return;
+    state.telIdx = i;
+    $("hud-speed").textContent = String(Math.round(tel.spd[i] * MPH));
+    var gear = GEARS[tel.gear[i]] || "";
+    var g = $("hud-gear");
+    g.textContent = gear;
+    g.className = "gear" + (gear === "R" ? " r" : "");
+    $("hud-bl").className = "blinker left" + (tel.bl[i] ? " on" : "");
+    $("hud-br").className = "blinker right" + (tel.br[i] ? " on" : "");
+    var wheel = $("hud-wheel");
+    wheel.className = "wheel" + (tel.ap[i] ? " ap" : "");
+    wheel.firstElementChild.style.transform = "rotate(" + tel.steer[i] + "deg)";
+    wheel.title = tel.ap[i] ? "Autopilot on" : "Steering";
+    var pedal = $("hud-pedal");
+    pedal.className = "pedal" + (tel.brk[i] ? " brake" : "");
+    $("hud-pedal-fill").style.height = Math.max(0, Math.min(100, tel.acc[i])) + "%";
+    // Felt force: speeding up pushes the dot back, a right turn pushes it left.
+    var gx = Math.max(-1, Math.min(1, tel.gx[i] / G_RANGE));
+    var gy = Math.max(-1, Math.min(1, tel.gy[i] / G_RANGE));
+    var dot = $("hud-g");
+    dot.setAttribute("cx", String(20 - gx * 16));
+    dot.setAttribute("cy", String(20 + gy * 16));
+    if (state.layers && state.layers.pos && tel.lat[i] != null) {
+      state.layers.pos.setLatLng([tel.lat[i], tel.lon[i]]);
+    }
+  }
+
+  // ------------------------------------------------------------- map + stats
+  function ensureMap() {
+    if (state.map || !window.L) return state.map;
+    state.map = L.map("map", { zoomControl: true, attributionControl: true,
+                               scrollWheelZoom: false });
+    // OpenStreetMap's own tiles (no key needed), darkened in CSS to match.
+    // OSM asks map pages to send a Referer, so tiles get the page's origin.
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19, referrerPolicy: "strict-origin-when-cross-origin",
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+    }).addTo(state.map);
+    state.layers = { group: L.layerGroup().addTo(state.map), pos: null };
+    return state.map;
+  }
+
+  function stat(dl, label, value, unit, wide) {
+    var d = el("div", wide ? "wide" : null);
+    d.appendChild(el("dt", null, label));
+    var dd = el("dd", unit === null ? "route" : null, value);
+    if (unit) dd.appendChild(el("small", null, unit));
+    d.appendChild(dd);
+    dl.appendChild(d);
+  }
+
+  function renderTrip(ev) {
+    var trip = $("trip"), dl = $("stats");
+    var hasPlace = ev.lat != null && ev.lon != null;
+    trip.hidden = !(ev.has_telemetry || hasPlace);
+    dl.textContent = "";
+    if (trip.hidden) return;
+    if (ev.has_telemetry) {
+      stat(dl, "Distance", miles(ev.distance_m), "mi");
+      stat(dl, "Top speed", String(Math.round(ev.max_speed * MPH)), "mph");
+      stat(dl, "Average moving", String(Math.round(ev.avg_speed * MPH)), "mph");
+      stat(dl, "Hardest cornering", ev.max_lat_g.toFixed(2), "g");
+      stat(dl, "Hardest braking", ev.max_brake_g.toFixed(2), "g");
+      stat(dl, "Quickest launch", ev.max_accel_g.toFixed(2), "g");
+      if (ev.autopilot_share) stat(dl, "On Autopilot", String(Math.round(ev.autopilot_share * 100)), "%");
+    } else {
+      stat(dl, "Where", place(ev), null, true);
+      stat(dl, "Footage", mmss(ev.duration), null);
+      if (ev.missing_cameras) stat(dl, "Missing camera minutes", String(ev.missing_cameras), null);
+    }
+    var map = ensureMap();
+    if (!map) return;
+    state.layers.group.clearLayers();
+    state.layers.pos = null;
+    setTimeout(function () {
+      map.invalidateSize();
+      if (!ev.has_telemetry && hasPlace) {
+        L.circleMarker([ev.lat, ev.lon], { radius: 7, color: "#f3a83b", weight: 2,
+          fillColor: "#f3a83b", fillOpacity: .5 }).addTo(state.layers.group);
+        map.setView([ev.lat, ev.lon], 16);
+      } else if (ev.bbox) {
+        map.fitBounds([[ev.bbox[0], ev.bbox[1]], [ev.bbox[2], ev.bbox[3]]], { padding: [24, 24] });
+      }
+    }, 0);
+  }
+
+  function drawRoute(ev, tel) {
+    var map = ensureMap();
+    if (!map) return;
+    var segs = [], cur = [], lastT = -1;
+    for (var i = 0; i < tel.t.length; i++) {
+      if (tel.lat[i] == null) continue;
+      if (lastT >= 0 && tel.t[i] - lastT > 3 && cur.length) { segs.push(cur); cur = []; }
+      cur.push([tel.lat[i], tel.lon[i]]);
+      lastT = tel.t[i];
+    }
+    if (cur.length) segs.push(cur);
+    if (!segs.length) return;
+    var route = L.polyline(segs, { color: "#63c7e6", weight: 4, opacity: .9 })
+      .addTo(state.layers.group);
+    route.on("click", function (e) {
+      // Jump the video to the closest point of the route.
+      var best = -1, bestD = Infinity;
+      for (var j = 0; j < tel.t.length; j++) {
+        if (tel.lat[j] == null) continue;
+        var d = Math.pow(tel.lat[j] - e.latlng.lat, 2) + Math.pow(tel.lon[j] - e.latlng.lng, 2);
+        if (d < bestD) { bestD = d; best = j; }
+      }
+      if (best >= 0) video.currentTime = tel.t[best];
+    });
+    var first = segs[0][0], lastSeg = segs[segs.length - 1], last = lastSeg[lastSeg.length - 1];
+    L.circleMarker(first, { radius: 5, color: "#e9eef3", weight: 2, fillColor: "#1b222c",
+      fillOpacity: 1 }).bindTooltip("Start").addTo(state.layers.group);
+    L.circleMarker(last, { radius: 5, color: "#e9eef3", weight: 2, fillColor: "#e9eef3",
+      fillOpacity: 1 }).bindTooltip("End").addTo(state.layers.group);
+    state.layers.pos = L.circleMarker(first, { radius: 7, color: "#1b222c", weight: 2,
+      fillColor: "#f3a83b", fillOpacity: 1 }).addTo(state.layers.group);
+    map.fitBounds(route.getBounds(), { padding: [24, 24] });
   }
 
   function currentRate() {
@@ -257,6 +441,7 @@
     $("clock-time").textContent = d ? timeOf(d, true) : "--:--:--";
     $("clock-pos").textContent = mmss(t) + " / " + mmss(ev.duration);
     if (!state.seeking) seek.value = String(t);
+    if (state.tel) updateHud(t);
     seek.style.setProperty("--p", (t / (ev.duration || 1) * 100) + "%");
     var playing = !video.paused && !video.ended;
     $("play-icon").setAttribute("d", playing ? "M7 5h4v14H7zM13 5h4v14h-4z" : "M8 5v14l11-7z");
@@ -383,6 +568,10 @@
   ["timeupdate", "play", "pause", "seeked", "ended", "loadedmetadata"].forEach(function (n) {
     video.addEventListener(n, update);
   });
+  (function loop() {
+    if (state.tel && !video.paused) updateHud(video.currentTime);
+    requestAnimationFrame(loop);
+  })();
   video.addEventListener("waiting", function () { $("buffering").hidden = false; });
   ["playing", "canplay", "pause"].forEach(function (n) {
     video.addEventListener(n, function () { $("buffering").hidden = true; });

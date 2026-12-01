@@ -20,19 +20,35 @@ Environment:
   WEBCOPY_PRESET    x264 preset (default veryfast)
   WEBCOPY_FOLDERS   comma list of top-level folders to scan
                     (default SavedClips,SentryClips,RecentClips)
+  WEBCOPY_GEOCODE   "nominatim" (default) names where everyday drives start
+                    and end using OpenStreetMap's Nominatim; "off" to skip
+
+Telemetry: clips recorded while driving carry Tesla's per-frame telemetry
+(speed, gear, pedals, steering, blinkers, Autopilot, GPS, acceleration). It
+is read with teslacam_sei.py (a copy of run/teslacam-sei) and saved next to
+each copy as telemetry.json for the viewer's HUD and map. RecentClips minutes
+recorded while parked are left out of drives.
 """
 
 import datetime
 import hashlib
+import importlib.machinery
+import importlib.util
 import json
+import math
 import os
 import re
 import shutil
 import subprocess
 import sys
 import time
+import urllib.parse
+import urllib.request
 
 BUILD_VERSION = 1
+TELEMETRY_VERSION = 1
+TELEMETRY_STEP = 0.25     # seconds between HUD samples
+G = 9.80665
 
 CAMERAS = ["left_pillar", "front", "right_pillar",
            "left_repeater", "back", "right_repeater"]
@@ -138,7 +154,8 @@ def plan_timeline(segments, durations):
         if dur < 0.5:
             continue
         out.append({"stamp": seg["stamp"], "start": iso(seg["start"]),
-                    "offset": round(offset, 3), "duration": round(dur, 3)})
+                    "offset": round(offset, 3), "duration": round(dur, 3),
+                    "clip": round(durations.get(seg["stamp"]) or dur, 3)})
         offset += dur
     return out
 
@@ -239,6 +256,199 @@ def copy_id(kind, folder_name, run_index, run_count):
     if run_count > 1:
         base += "-%d" % (run_index + 1)
     return re.sub(r"[^A-Za-z0-9_.-]", "_", base)
+
+
+# ---------------------------------------------------------------- telemetry
+
+def load_sei():
+    here = os.path.dirname(os.path.abspath(__file__))
+    for path in (os.path.join(here, "teslacam_sei.py"),
+                 os.path.join(here, "..", "..", "run", "teslacam-sei")):
+        if os.path.isfile(path):
+            loader = importlib.machinery.SourceFileLoader("teslacam_sei", path)
+            spec = importlib.util.spec_from_loader("teslacam_sei", loader)
+            mod = importlib.util.module_from_spec(spec)
+            loader.exec_module(mod)
+            return mod
+    return None
+
+
+SEI = load_sei()
+TELEMETRY_CAMERAS = ["front", "back", "left_repeater", "right_repeater",
+                     "left_pillar", "right_pillar"]
+
+
+def clip_frames(folder, files):
+    """Telemetry frames for one minute, from the first camera that has them."""
+    if SEI is None:
+        return []
+    for cam in TELEMETRY_CAMERAS:
+        name = files.get(cam)
+        if name:
+            try:
+                frames = SEI.read_frames(os.path.join(folder, name))
+            except (IOError, OSError):
+                frames = []
+            if frames:
+                return frames
+    return []
+
+
+def segment_is_driving(folder, files):
+    if SEI is None:
+        return True
+    name = files.get("front") or sorted(files.values())[0]
+    return SEI.is_driving(os.path.join(folder, name))
+
+
+def _r(value, digits):
+    return None if value is None else round(value, digits)
+
+
+def sample_telemetry(timeline, frames_by_stamp, step=TELEMETRY_STEP):
+    """Columnar telemetry on the copy's own time axis.
+
+    Frames are spread evenly over each clip's length, then sampled every
+    `step` seconds. Tesla's axes: Y is backward/forward (negated here so
+    that speeding up is positive), X is left/right (right positive).
+    """
+    cols = dict((k, []) for k in ("t", "spd", "gear", "acc", "brk", "steer",
+                                  "bl", "br", "ap", "lat", "lon", "hdg",
+                                  "gx", "gy"))
+    for piece in timeline:
+        frames = frames_by_stamp.get(piece["stamp"]) or []
+        if not frames:
+            continue
+        n = len(frames)
+        clip = piece.get("clip") or piece["duration"]
+        rel = 0.0
+        while rel < piece["duration"] - 1e-6:
+            f = frames[min(n - 1, int(rel * n / clip))]
+            lat, lon = f.get("lat"), f.get("lon")
+            if not lat or not lon or abs(lat) > 90 or abs(lon) > 180:
+                lat = lon = None
+            cols["t"].append(round(piece["offset"] + rel, 2))
+            cols["spd"].append(round(f.get("speed", 0.0), 2))
+            cols["gear"].append(int(f.get("gear", 0)))
+            cols["acc"].append(round(f.get("accel_pedal", 0.0)))
+            cols["brk"].append(1 if f.get("brake") else 0)
+            cols["steer"].append(round(f.get("steering", 0.0), 1))
+            cols["bl"].append(1 if f.get("blink_left") else 0)
+            cols["br"].append(1 if f.get("blink_right") else 0)
+            cols["ap"].append(int(f.get("autopilot", 0)))
+            cols["lat"].append(_r(lat, 6))
+            cols["lon"].append(_r(lon, 6))
+            cols["hdg"].append(_r(f.get("heading"), 1))
+            cols["gx"].append(round((f.get("ax") or 0.0) / G, 3))
+            cols["gy"].append(round(-(f.get("ay") or 0.0) / G, 3))
+            rel += step
+    return cols
+
+
+def haversine(a_lat, a_lon, b_lat, b_lon):
+    r = 6371008.8
+    p1, p2 = math.radians(a_lat), math.radians(b_lat)
+    dp, dl = p2 - p1, math.radians(b_lon - a_lon)
+    h = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(min(1.0, math.sqrt(h)))
+
+
+def _smooth(values, window):
+    out = []
+    total = 0.0
+    for i, v in enumerate(values):
+        total += v
+        if i >= window:
+            total -= values[i - window]
+        out.append(total / min(i + 1, window))
+    return out
+
+
+def summarize(cols, step=TELEMETRY_STEP):
+    t = cols["t"]
+    if not t:
+        return {"has_telemetry": False}
+    dist = 0.0
+    last = None
+    points = []
+    for i in range(len(t)):
+        lat, lon = cols["lat"][i], cols["lon"][i]
+        if lat is None:
+            continue
+        points.append((lat, lon))
+        if last is not None and t[i] - t[last[0]] <= 2.0:
+            d = haversine(last[1], last[2], lat, lon)
+            if d < 80 * (t[i] - t[last[0]] + step):   # drop GPS jumps
+                dist += d
+        last = (i, lat, lon)
+    moving = [v for v in cols["spd"] if v > 1.0]
+    window = max(1, int(round(1.0 / step)))
+    gx = _smooth(cols["gx"], window)
+    gy = _smooth(cols["gy"], window)
+    out = {
+        "has_telemetry": True,
+        "distance_m": round(dist),
+        "max_speed": round(max(cols["spd"]), 2),
+        "avg_speed": round(sum(moving) / len(moving), 2) if moving else 0.0,
+        "max_lat_g": round(max(abs(v) for v in gx), 2),
+        "max_accel_g": round(max(0.0, max(gy)), 2),
+        "max_brake_g": round(max(0.0, -min(gy)), 2),
+        "autopilot_share": round(sum(1 for v in cols["ap"] if v) / len(t), 2),
+    }
+    if points:
+        lats = [p[0] for p in points]
+        lons = [p[1] for p in points]
+        out["start_pos"] = list(points[0])
+        out["end_pos"] = list(points[-1])
+        out["bbox"] = [min(lats), min(lons), max(lats), max(lons)]
+    return out
+
+
+class Geocoder(object):
+    """Town names for drive start/end points via Nominatim (cached, 1/s)."""
+
+    def __init__(self, cache_path, enabled):
+        self.cache_path = cache_path
+        self.enabled = enabled
+        self.cache = load_json(cache_path, {})
+        self.last = 0.0
+
+    def place(self, lat, lon):
+        if lat is None or lon is None:
+            return ""
+        key = "%.3f,%.3f" % (lat, lon)
+        if key in self.cache:
+            return self.cache[key]
+        if not self.enabled:
+            return ""
+        wait = 1.1 - (time.time() - self.last)
+        if wait > 0:
+            time.sleep(wait)
+        self.last = time.time()
+        url = "https://nominatim.openstreetmap.org/reverse?" + urllib.parse.urlencode(
+            {"format": "jsonv2", "lat": "%.4f" % lat, "lon": "%.4f" % lon,
+             "zoom": 14, "addressdetails": 1})
+        req = urllib.request.Request(url, headers={
+            "User-Agent": "teslausb-webcopy/1 (personal dashcam archive)",
+            "Accept-Language": "en"})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                data = json.loads(r.read().decode("utf-8"))
+        except Exception:
+            return ""
+        addr = data.get("address", {}) if isinstance(data, dict) else {}
+        name = ""
+        for k in ("city", "town", "village", "hamlet", "suburb", "municipality",
+                  "county"):
+            if addr.get(k):
+                name = addr[k]
+                break
+        self.cache[key] = name
+        try:
+            write_json(self.cache_path, self.cache)
+        except OSError:
+            pass
+        return name
 
 
 # ---------------------------------------------------------------- ffmpeg
@@ -384,6 +594,10 @@ class Builder(object):
             if f.strip()]
         self.status = {"state": "starting", "errors": []}
         self.work = os.path.join(output, ".work")
+        self.geocoder = Geocoder(
+            os.path.join(self.work, "geocode.json"),
+            os.environ.get("WEBCOPY_GEOCODE", "nominatim") != "off")
+        self.driving = {}      # (path, size, mtime) -> bool
 
     def set_status(self, **kw):
         self.status.update(kw)
@@ -404,20 +618,67 @@ class Builder(object):
         out = []
         for kind, path, name, clips in discover(self.source, self.folders):
             segments = group_segments(clips)
+            if kind == "RecentClips":
+                # Everyday drives: leave out minutes recorded while parked.
+                segments = [s for s in segments if self.was_driving(path, s)]
+                if not segments:
+                    continue
             runs = split_runs(segments)
             for i, run in enumerate(runs):
                 names = [f for s in run for f in s["files"].values()]
                 for extra in ("event.json", "thumb.png"):
                     if os.path.exists(os.path.join(path, extra)):
                         names.append(extra)
+                # Drives are named by their first minute so the name stays the
+                # same when later drives that day are archived.
+                cid = ("recent-%s" % run[0]["stamp"] if kind == "RecentClips"
+                       else copy_id(kind, name, i, len(runs)))
                 out.append({
-                    "id": copy_id(kind, name, i, len(runs)),
+                    "id": cid,
                     "kind": kind, "folder": path, "folder_name": name,
                     "segments": run, "names": names,
                     "start": run[0]["start"],
                 })
         out.sort(key=lambda j: j["start"], reverse=True)
         return out
+
+    def was_driving(self, folder, seg):
+        name = seg["files"].get("front") or sorted(seg["files"].values())[0]
+        full = os.path.join(folder, name)
+        try:
+            st = os.stat(full)
+        except OSError:
+            return False
+        key = (full, st.st_size, int(st.st_mtime))
+        if key not in self.driving:
+            self.driving[key] = segment_is_driving(folder, seg["files"])
+        return self.driving[key]
+
+    def add_telemetry(self, job, meta):
+        """Write telemetry.json and the drive summary for a built copy."""
+        dest = os.path.join(self.output, job["id"])
+        by_stamp = dict((s["stamp"], s) for s in job["segments"])
+        frames = {}
+        for piece in meta.get("timeline", []):
+            seg = by_stamp.get(piece["stamp"])
+            if seg:
+                frames[piece["stamp"]] = clip_frames(job["folder"], seg["files"])
+        cols = sample_telemetry(meta.get("timeline", []), frames)
+        summary = summarize(cols)
+        if summary["has_telemetry"]:
+            write_json(os.path.join(dest, "telemetry.json"), cols)
+            meta["telemetry"] = "%s/telemetry.json" % job["id"]
+        else:
+            meta.pop("telemetry", None)
+        meta.update(summary)
+        if meta.get("kind") == "recent" and summary.get("start_pos"):
+            meta["city"] = meta.get("city") or self.geocoder.place(*summary["start_pos"])
+            meta["end_city"] = self.geocoder.place(*summary["end_pos"])
+        if meta.get("lat") is None and summary.get("start_pos"):
+            meta["lat"], meta["lon"] = summary["start_pos"]
+        meta["telemetry_version"] = TELEMETRY_VERSION
+        write_json(os.path.join(dest, "meta.json"), meta)
+        return meta
 
     def is_current(self, job, sig):
         meta = load_json(os.path.join(self.output, job["id"], "meta.json"), None)
@@ -528,7 +789,7 @@ class Builder(object):
         return len(events)
 
     def run_once(self):
-        os.makedirs(self.output, exist_ok=True)
+        os.makedirs(self.work, exist_ok=True)
         jobs = self.jobs()
         by_id = dict((j["id"], j) for j in jobs)
         todo = []
@@ -537,6 +798,12 @@ class Builder(object):
         for job in jobs:
             sig = signature(job["folder"], job["names"])
             if self.is_current(job, sig):
+                meta = load_json(os.path.join(self.output, job["id"], "meta.json"), {})
+                if meta.get("telemetry_version") != TELEMETRY_VERSION:
+                    try:
+                        self.add_telemetry(job, meta)
+                    except Exception as e:
+                        self.note_error(job["id"], "telemetry: %s" % e)
                 continue
             if self.failures(job, sig) >= MAX_FAILURES:
                 continue
@@ -551,6 +818,10 @@ class Builder(object):
             started = time.time()
             try:
                 meta = self.build(job, sig, n + 1, len(todo))
+                try:
+                    meta = self.add_telemetry(job, meta)
+                except Exception as e:
+                    self.note_error(job["id"], "telemetry: %s" % e)
                 built += 1
                 log("built %s: %.0fs of video in %.0fs, %.1f MB" % (
                     job["id"], meta["duration"], time.time() - started,

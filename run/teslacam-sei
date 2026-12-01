@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""Read the telemetry Tesla embeds in dashcam clips.
+
+Clips recorded while driving carry one H.264 SEI message per frame with a
+small protobuf (Tesla's SeiMetadata): gear, speed, pedals, steering, blinkers,
+brake, Autopilot state, GPS position, heading and acceleration. Clips recorded
+while parked (Sentry) have none.
+
+Used on the Pi to archive only the RecentClips minutes that were driving, and
+on the archive server (nas/webcopy) to build the HUD and route for web copies.
+Runs on Python 3.5+.
+
+  teslacam-sei dump CLIP.mp4             one JSON object per frame
+  teslacam-sei driving CLIP.mp4          exit 0 if the clip was recorded driving
+  teslacam-sei drive-filter ROOT CACHE   filter a file list on stdin (see below)
+"""
+
+import json
+import os
+import struct
+import sys
+
+GEARS = ["P", "D", "R", "N"]
+AUTOPILOT = ["none", "self_driving", "autosteer", "tacc"]
+
+# field number -> (name, wire type)
+FIELDS = {
+    1: ("version", 0),
+    2: ("gear", 0),
+    3: ("frame", 0),
+    4: ("speed", 5),          # m/s
+    5: ("accel_pedal", 5),    # percent
+    6: ("steering", 5),       # degrees
+    7: ("blink_left", 0),
+    8: ("blink_right", 0),
+    9: ("brake", 0),
+    10: ("autopilot", 0),
+    11: ("lat", 1),
+    12: ("lon", 1),
+    13: ("heading", 1),
+    14: ("ax", 1),            # m/s^2
+    15: ("ay", 1),
+    16: ("az", 1),
+}
+
+CAMERA_SUFFIXES = ("-front.mp4", "-back.mp4", "-left_repeater.mp4",
+                   "-right_repeater.mp4", "-left_pillar.mp4",
+                   "-right_pillar.mp4")
+
+
+def _read_box_header(f):
+    head = f.read(8)
+    if len(head) < 8:
+        return None, None, 0
+    size, kind = struct.unpack(">I4s", head)
+    header = 8
+    if size == 1:
+        ext = f.read(8)
+        if len(ext) < 8:
+            return None, None, 0
+        size = struct.unpack(">Q", ext)[0]
+        header = 16
+    return size, kind, header
+
+
+def find_mdat(f):
+    """(start, end) of the mdat payload, or None."""
+    f.seek(0, 2)
+    length = f.tell()
+    pos = 0
+    while pos + 8 <= length:
+        f.seek(pos)
+        size, kind, header = _read_box_header(f)
+        if size is None:
+            return None
+        if size == 0:
+            size = length - pos
+        if kind == b"mdat":
+            return pos + header, min(pos + size, length)
+        if size < header:
+            return None
+        pos += size
+    return None
+
+
+def iter_sei_payloads(f):
+    """Yield the raw protobuf bytes of each Tesla SEI message, in order."""
+    span = find_mdat(f)
+    if not span:
+        return
+    pos, end = span
+    while pos + 5 <= end:
+        f.seek(pos)
+        head = f.read(6)
+        if len(head) < 6:
+            return
+        nal_size = struct.unpack(">I", head[:4])[0]
+        if nal_size < 2 or pos + 4 + nal_size > end:
+            return  # not length-prefixed NALs (or truncated): stop
+        nal_type = head[4] & 0x1F
+        if nal_type == 6 and head[5] == 5:
+            f.seek(pos + 4)
+            payload = _tesla_payload(f.read(nal_size))
+            if payload is not None:
+                yield payload
+        pos += 4 + nal_size
+
+
+def _tesla_payload(nal):
+    # NAL header, payload type (5), payload size byte(s), then Tesla's marker:
+    # a run of 0x42 followed by 0x69, then the protobuf, then the stop bit.
+    i = 3
+    while i < len(nal) and nal[i] == 0x42:
+        i += 1
+    if i <= 3 or i + 1 >= len(nal) or nal[i] != 0x69:
+        return None
+    return _strip_emulation(nal[i + 1:len(nal) - 1])
+
+
+def _strip_emulation(data):
+    out = bytearray()
+    zeros = 0
+    for b in bytearray(data):
+        if zeros >= 2 and b == 3:
+            zeros = 0
+            continue
+        out.append(b)
+        zeros = zeros + 1 if b == 0 else 0
+    return bytes(out)
+
+
+def _varint(buf, i):
+    shift = 0
+    value = 0
+    while True:
+        if i >= len(buf):
+            raise ValueError("truncated varint")
+        b = buf[i]
+        i += 1
+        value |= (b & 0x7F) << shift
+        if not b & 0x80:
+            return value, i
+        shift += 7
+        if shift > 70:
+            raise ValueError("bad varint")
+
+
+def decode(payload):
+    """Protobuf bytes -> dict with the fields we know (defaults filled in)."""
+    buf = bytearray(payload)
+    out = {"gear": 0, "speed": 0.0, "accel_pedal": 0.0, "steering": 0.0,
+           "blink_left": False, "blink_right": False, "brake": False,
+           "autopilot": 0}
+    i = 0
+    while i < len(buf):
+        key, i = _varint(buf, i)
+        num, wire = key >> 3, key & 7
+        if wire == 0:
+            value, i = _varint(buf, i)
+        elif wire == 1:
+            value = struct.unpack("<d", bytes(buf[i:i + 8]))[0]
+            i += 8
+        elif wire == 5:
+            value = struct.unpack("<f", bytes(buf[i:i + 4]))[0]
+            i += 4
+        elif wire == 2:
+            n, i = _varint(buf, i)
+            i += n
+            continue
+        else:
+            raise ValueError("unknown wire type %d" % wire)
+        field = FIELDS.get(num)
+        if not field or field[1] != wire:
+            continue
+        name = field[0]
+        if name in ("blink_left", "blink_right", "brake"):
+            value = bool(value)
+        out[name] = value
+    return out
+
+
+def read_frames(path):
+    """All telemetry frames of a clip (empty list for parked clips)."""
+    frames = []
+    with open(path, "rb") as f:
+        for payload in iter_sei_payloads(f):
+            try:
+                frames.append(decode(payload))
+            except (ValueError, struct.error):
+                continue
+    return frames
+
+
+def is_driving(path, min_speed=0.5):
+    """True if any frame shows the car in gear or moving. Stops at the
+    first such frame, so driving clips are quick to check."""
+    try:
+        with open(path, "rb") as f:
+            for payload in iter_sei_payloads(f):
+                try:
+                    frame = decode(payload)
+                except (ValueError, struct.error):
+                    continue
+                if frame["gear"] in (1, 2) or frame["speed"] > min_speed:
+                    return True
+    except (IOError, OSError):
+        return False
+    return False
+
+
+def _stamp(name):
+    """'.../2026-01-02_10-00-00-front.mp4' -> '2026-01-02_10-00-00'."""
+    base = os.path.basename(name)
+    for suffix in CAMERA_SUFFIXES:
+        if base.endswith(suffix):
+            return base[:-len(suffix)]
+    return None
+
+
+def drive_filter(root, cache_path, lines):
+    """Keep RecentClips entries whose minute was recorded while driving.
+
+    `lines` are paths relative to `root` (as archiveloop lists them). Entries
+    outside RecentClips pass through untouched. Each minute is judged by its
+    front camera (or any camera if the front is missing), and the verdict is
+    cached so a minute is only read once.
+    """
+    cache = {}
+    try:
+        with open(cache_path) as f:
+            for row in f:
+                parts = row.split()
+                if len(parts) == 2:
+                    cache[parts[0]] = parts[1] == "1"
+    except (IOError, OSError):
+        pass
+    groups = {}
+    order = []
+    for line in lines:
+        path = line.rstrip("\n")
+        if not path:
+            continue
+        recent = path.startswith("RecentClips/") or \
+            path.startswith("EncryptedClips/RecentClips/")
+        stamp = _stamp(path) if recent else None
+        if stamp is None:
+            order.append((None, path))
+            continue
+        key = ("enc:" if path.startswith("Encrypted") else "") + stamp
+        if key not in groups:
+            groups[key] = []
+            order.append((key, None))
+        groups[key].append(path)
+    # Only minutes still waiting to be archived are kept in the cache, so it
+    # doesn't grow: archived minutes leave the list, old snapshots go away.
+    changed = set(cache) != set(groups)
+    cache = dict((k, v) for k, v in cache.items() if k in groups)
+    for key, files in groups.items():
+        if key in cache:
+            continue
+        if key.startswith("enc:"):
+            # Encrypted clips can't be read; keep them all.
+            cache[key] = True
+        else:
+            front = [p for p in files if p.endswith("-front.mp4")]
+            probe = front[0] if front else files[0]
+            cache[key] = is_driving(os.path.join(root, probe))
+        changed = True
+    if changed:
+        tmp = cache_path + ".tmp"
+        try:
+            with open(tmp, "w") as f:
+                for key in sorted(cache):
+                    f.write("%s %d\n" % (key, 1 if cache[key] else 0))
+            os.rename(tmp, cache_path)
+        except (IOError, OSError):
+            pass
+    out = []
+    for key, path in order:
+        if key is None:
+            out.append(path)
+        elif cache.get(key):
+            out.extend(groups[key])
+    return out
+
+
+def main(argv):
+    if len(argv) >= 3 and argv[1] == "dump":
+        for frame in read_frames(argv[2]):
+            sys.stdout.write(json.dumps(frame) + "\n")
+        return 0
+    if len(argv) >= 3 and argv[1] == "driving":
+        return 0 if is_driving(argv[2]) else 1
+    if len(argv) >= 4 and argv[1] == "drive-filter":
+        for path in drive_filter(argv[2], argv[3], sys.stdin):
+            sys.stdout.write(path + "\n")
+        return 0
+    sys.stderr.write(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

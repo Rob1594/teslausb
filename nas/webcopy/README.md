@@ -20,6 +20,16 @@ all six cameras in a 3x2 grid, plus a small viewer page for them.
 - `nginx.conf` serves the viewer and the copies, read-only.
 - `compose.yaml` runs both (TrueNAS: Apps > Install via YAML).
 
+Clips recorded while driving carry Tesla's own telemetry (speed, gear,
+pedals, steering, blinkers, Autopilot, GPS, acceleration). The builder reads
+it with `teslacam_sei.py` (copy `run/teslacam-sei` next to `builder.py` when
+deploying) and saves `telemetry.json`, which the viewer uses for the HUD over
+the video, the route map (OpenStreetMap tiles) and the drive stats.
+Everyday drives come from RecentClips when the Pi archives them
+(`ARCHIVE_RECENTCLIPS=drives`); minutes recorded while parked are left out.
+Their start and end towns are looked up once with OpenStreetMap's Nominatim
+(`WEBCOPY_GEOCODE=off` to skip).
+
 Encrypted clips (firmware 2026.20+) can't be read here and are only counted.
 The originals are never changed; the copies folder can be deleted at any time
 and will be rebuilt.
