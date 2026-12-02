@@ -191,18 +191,181 @@ def read_frames(path):
     return frames
 
 
+_CONTAINERS = (b"moov", b"trak", b"mdia", b"minf", b"stbl")
+MOOV_MAX = 16 * 1024 * 1024
+
+
+def _boxes(buf, start, end):
+    """(kind, payload_start, payload_end) of the boxes in buf[start:end]."""
+    pos = start
+    while pos + 8 <= end:
+        size, kind = struct.unpack(">I4s", bytes(buf[pos:pos + 8]))
+        header = 8
+        if size == 1:
+            if pos + 16 > end:
+                return
+            size = struct.unpack(">Q", bytes(buf[pos + 8:pos + 16]))[0]
+            header = 16
+        elif size == 0:
+            size = end - pos
+        if size < header or pos + size > end:
+            return
+        yield kind, pos + header, pos + size
+        pos += size
+
+
+def _read_moov(f):
+    f.seek(0, 2)
+    length = f.tell()
+    pos = 0
+    while pos + 8 <= length:
+        f.seek(pos)
+        size, kind, header = _read_box_header(f)
+        if size is None or (size and size < header):
+            return None
+        if size == 0:
+            size = length - pos
+        if kind == b"moov":
+            if size > MOOV_MAX or pos + size > length:
+                return None
+            f.seek(pos)
+            return bytearray(f.read(size))
+        pos += size
+    return None
+
+
+def _video_stbl(buf):
+    """{box kind: payload bytes} of the video track's sample table."""
+    for kind, s, e in _boxes(buf, 0, len(buf)):
+        if kind != b"moov":
+            continue
+        for tkind, ts, te in _boxes(buf, s, e):
+            if tkind != b"trak":
+                continue
+            tables = {}
+            video = [False]
+
+            def walk(start, end):
+                for k, bs, be in _boxes(buf, start, end):
+                    if k == b"hdlr" and buf[bs + 8:bs + 12] == b"vide":
+                        video[0] = True
+                    elif k in _CONTAINERS:
+                        walk(bs, be)
+                    elif k in (b"stsz", b"stco", b"co64", b"stsc"):
+                        tables[k] = bytes(buf[bs:be])
+            walk(ts, te)
+            if video[0] and b"stsz" in tables and b"stsc" in tables and \
+                    (b"stco" in tables or b"co64" in tables):
+                return tables
+    return None
+
+
+def sample_table(f):
+    """[(offset, size)] of every video sample, from the moov index.
+    None if the clip has no readable index (unfinished file)."""
+    moov = _read_moov(f)
+    if moov is None:
+        return None
+    try:
+        t = _video_stbl(moov)
+        if t is None:
+            return None
+        stsz = t[b"stsz"]
+        fixed, count = struct.unpack(">II", stsz[4:12])
+        if fixed:
+            sizes = [fixed] * count
+        else:
+            sizes = list(struct.unpack(">%dI" % count, stsz[12:12 + 4 * count]))
+        if b"stco" in t:
+            n = struct.unpack(">I", t[b"stco"][4:8])[0]
+            chunks = struct.unpack(">%dI" % n, t[b"stco"][8:8 + 4 * n])
+        else:
+            n = struct.unpack(">I", t[b"co64"][4:8])[0]
+            chunks = struct.unpack(">%dQ" % n, t[b"co64"][8:8 + 8 * n])
+        stsc = t[b"stsc"]
+        m = struct.unpack(">I", stsc[4:8])[0]
+        runs = [struct.unpack(">III", stsc[8 + 12 * i:20 + 12 * i])
+                for i in range(m)]
+    except (struct.error, IndexError):
+        return None
+    out = []
+    sample = 0
+    for r, (first, per_chunk, _desc) in enumerate(runs):
+        last = runs[r + 1][0] - 1 if r + 1 < len(runs) else len(chunks)
+        for chunk in range(first, last + 1):
+            if chunk - 1 >= len(chunks):
+                break
+            pos = chunks[chunk - 1]
+            for _ in range(per_chunk):
+                if sample >= len(sizes):
+                    return out
+                out.append((pos, sizes[sample]))
+                pos += sizes[sample]
+                sample += 1
+    return out
+
+
+def sample_sei(f, offset, size, limit=8192):
+    """Tesla SEI payload at the start of one video sample, or None."""
+    f.seek(offset)
+    data = f.read(min(size, limit))
+    pos = 0
+    while pos + 6 <= len(data):
+        nal_size = struct.unpack(">I", data[pos:pos + 4])[0]
+        if nal_size < 2:
+            return None
+        nal_type = bytearray(data[pos + 4:pos + 5])[0] & 0x1F
+        if nal_type == 6 and bytearray(data[pos + 5:pos + 6])[0] == 5:
+            if pos + 4 + nal_size > len(data):
+                return None
+            return _tesla_payload(bytearray(data[pos + 4:pos + 4 + nal_size]))
+        if nal_type in (1, 5):
+            return None   # reached the picture itself
+        pos += 4 + nal_size
+    return None
+
+
+PROBES = 16
+SCAN_LIMIT = 8 * 1024 * 1024
+
+
+def _moving(frame, min_speed):
+    return frame["gear"] in (1, 2) or frame["speed"] > min_speed
+
+
 def is_driving(path, min_speed=0.5):
-    """True if any frame shows the car in gear or moving. Stops at the
-    first such frame, so driving clips are quick to check."""
+    """True if the clip shows the car in gear or moving.
+
+    Reads the clip's index and checks PROBES frames spread across it (about
+    every 4 seconds of a one-minute clip), so a parked minute costs a few
+    small reads instead of reading the whole file. Unfinished files with no
+    index fall back to scanning the first SCAN_LIMIT bytes."""
     try:
         with open(path, "rb") as f:
+            samples = sample_table(f)
+            if samples:
+                n = len(samples)
+                picks = sorted(set(int(i * (n - 1) / max(PROBES - 1, 1))
+                                   for i in range(PROBES)))
+                for i in picks:
+                    payload = sample_sei(f, samples[i][0], samples[i][1])
+                    if payload is None:
+                        continue
+                    try:
+                        if _moving(decode(payload), min_speed):
+                            return True
+                    except (ValueError, struct.error):
+                        continue
+                return False
+            span = find_mdat(f)
             for payload in iter_sei_payloads(f):
+                if span and f.tell() - span[0] > SCAN_LIMIT:
+                    break
                 try:
-                    frame = decode(payload)
+                    if _moving(decode(payload), min_speed):
+                        return True
                 except (ValueError, struct.error):
                     continue
-                if frame["gear"] in (1, 2) or frame["speed"] > min_speed:
-                    return True
     except (IOError, OSError):
         return False
     return False
@@ -255,16 +418,31 @@ def drive_filter(root, cache_path, lines):
     # doesn't grow: archived minutes leave the list, old snapshots go away.
     changed = set(cache) != set(groups)
     cache = dict((k, v) for k, v in cache.items() if k in groups)
-    for key, files in groups.items():
-        if key in cache:
-            continue
-        if key.startswith("enc:"):
-            # Encrypted clips can't be read; keep them all.
-            cache[key] = True
-        else:
-            front = [p for p in files if p.endswith("-front.mp4")]
-            probe = front[0] if front else files[0]
-            cache[key] = is_driving(os.path.join(root, probe))
+    todo = sorted(k for k in groups if k not in cache)
+    if todo:
+        # Append each verdict as it's made, so an interrupted run (the car
+        # cutting power, a restart) keeps the minutes it already read.
+        try:
+            log = open(cache_path, "a")
+        except (IOError, OSError):
+            log = None
+        for key in todo:
+            if key.startswith("enc:"):
+                # Encrypted clips can't be read; keep them all.
+                cache[key] = True
+            else:
+                files = groups[key]
+                front = [p for p in files if p.endswith("-front.mp4")]
+                probe = front[0] if front else files[0]
+                cache[key] = is_driving(os.path.join(root, probe))
+            if log:
+                try:
+                    log.write("%s %d\n" % (key, 1 if cache[key] else 0))
+                    log.flush()
+                except (IOError, OSError):
+                    pass
+        if log:
+            log.close()
         changed = True
     if changed:
         tmp = cache_path + ".tmp"

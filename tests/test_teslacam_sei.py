@@ -124,3 +124,88 @@ def test_drive_filter_keeps_driving_minutes(tmp_path):
     # Cached verdicts are used without reading the clip again.
     (day / "2026-01-02_10-00-00-front.mp4").write_bytes(parked)
     assert sei.drive_filter(str(root), str(cache), lines) == out
+
+
+def box(kind, payload):
+    return struct.pack(">I4s", 8 + len(payload), kind) + payload
+
+
+def full(kind, payload):
+    return box(kind, b"\x00\x00\x00\x00" + payload)
+
+
+def indexed_mp4(samples, per_chunk=2):
+    """An mp4 with the moov index at the end, as Tesla writes them."""
+    ftyp = struct.pack(">I4s", 16, b"ftyp") + b"isom\x00\x00\x00\x00"
+    data = b"".join(samples)
+    base = len(ftyp) + 8
+    sizes = [len(s) for s in samples]
+    chunks = []
+    pos = base
+    for i in range(0, len(samples), per_chunk):
+        chunks.append(pos)
+        pos += sum(sizes[i:i + per_chunk])
+    stsz = full(b"stsz", struct.pack(">II", 0, len(sizes)) +
+                b"".join(struct.pack(">I", s) for s in sizes))
+    stco = full(b"stco", struct.pack(">I", len(chunks)) +
+                b"".join(struct.pack(">I", c) for c in chunks))
+    stsc = full(b"stsc", struct.pack(">I", 1) + struct.pack(">III", 1, per_chunk, 1))
+    stbl = box(b"stbl", stsc + stsz + stco)
+    hdlr = full(b"hdlr", b"\x00" * 4 + b"vide" + b"\x00" * 13)
+    trak = box(b"trak", box(b"mdia", hdlr + box(b"minf", stbl)))
+    sound = box(b"trak", box(b"mdia", full(b"hdlr", b"\x00" * 4 + b"soun")))
+    moov = box(b"moov", sound + trak)
+    return ftyp + struct.pack(">I4s", 8 + len(data), b"mdat") + data + moov
+
+
+def frame(gear, speed):
+    return sei_nal(proto(gear=gear, speed=speed)) + slice_nal()
+
+
+def test_sample_table_reads_index(tmp_path):
+    samples = [frame(0, 0.0) for _ in range(5)]
+    p = tmp_path / "a.mp4"
+    p.write_bytes(indexed_mp4(samples))
+    with open(str(p), "rb") as f:
+        table = sei.sample_table(f)
+        assert [s for _, s in table] == [len(s) for s in samples]
+        payload = sei.sample_sei(f, table[3][0], table[3][1])
+    assert sei.decode(payload)["gear"] == 0
+
+
+def test_is_driving_probes_through_index(tmp_path):
+    parked = [frame(0, 0.0) for _ in range(300)]
+    p = tmp_path / "parked.mp4"
+    p.write_bytes(indexed_mp4(parked))
+    assert not sei.is_driving(str(p))
+    # Pulling away in the second half of the minute is still caught.
+    moving = parked[:200] + [frame(1, 3.0) for _ in range(100)]
+    p = tmp_path / "moving.mp4"
+    p.write_bytes(indexed_mp4(moving))
+    assert sei.is_driving(str(p))
+    # No SEI at all (Sentry-style clip) is not driving.
+    p = tmp_path / "sentry.mp4"
+    p.write_bytes(indexed_mp4([slice_nal() for _ in range(50)]))
+    assert not sei.is_driving(str(p))
+
+
+def test_drive_filter_keeps_verdicts_if_interrupted(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    (root / "RecentClips" / "d").mkdir(parents=True)
+    names = ["RecentClips/d/2026-01-02_10-0%d-00-front.mp4" % i for i in range(3)]
+    for n in names:
+        (root / n).write_bytes(b"")
+    cache = tmp_path / "cache.txt"
+    calls = []
+
+    def boom(path, min_speed=0.5):
+        calls.append(path)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        return True
+    monkeypatch.setattr(sei, "is_driving", boom)
+    try:
+        sei.drive_filter(str(root), str(cache), [n + "\n" for n in names])
+    except KeyboardInterrupt:
+        pass
+    assert cache.read_text() == "2026-01-02_10-00-00 1\n"
