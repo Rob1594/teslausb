@@ -52,6 +52,16 @@ a { color: var(--glass); }
 .filters button:hover, .cluster button:hover, .cams button:hover { color: var(--paint); }
 .status { margin: 0 0 0 auto; color: var(--fog); font-size: 13px; text-align: right; }
 .status .busy { color: var(--sodium); }
+.status.bad { color: var(--brake); }
+.views { padding-right: 14px; border-right: 1px solid var(--kerb); }
+.views a {
+  border: 1px solid transparent; border-radius: 6px; padding: 5px 11px;
+  color: var(--fog); text-decoration: none;
+}
+.views a:hover { color: var(--paint); }
+.views a[aria-current="page"] {
+  color: var(--paint); border-color: var(--kerb); background: var(--shoulder);
+}
 
 /* ------------------------------------------------------------ layout */
 .layout {
@@ -292,6 +302,99 @@ a { color: var(--glass); }
 .stats .wide { grid-column: 1 / -1; }
 .stats .route { font: 15px/1.35 var(--text); }
 
+/* ------------------------------------------------------------ trips page */
+.tripmap { height: 360px; }
+.speedgraph { position: relative; height: 112px; margin-top: 14px; cursor: crosshair; }
+.speedgraph svg { display: block; width: 100%; height: 90px; }
+.speedgraph .area { fill: rgba(99, 199, 230, .14); }
+.speedgraph .line { fill: none; stroke: rgba(99, 199, 230, .85); stroke-width: 1.5;
+  vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.speedgraph .grid { stroke: var(--kerb); stroke-width: 1; vector-effect: non-scaling-stroke;
+  stroke-dasharray: 3 4; }
+.speedgraph .graphtip { top: -8px; }
+.axis {
+  display: flex; justify-content: space-between; margin-top: 4px;
+  color: var(--fog); font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.tripbody {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 340px);
+  gap: 18px 28px; margin-top: 16px; align-items: start;
+}
+.logform { border-top: 1px solid var(--kerb); padding-top: 8px; }
+.logform h3 { margin: 0 0 10px; font: 600 18px/1.2 var(--sign); }
+.field { display: grid; gap: 4px; margin-top: 12px; }
+.field > span { color: var(--fog); font-size: 12.5px; }
+.field input, .field select {
+  width: 100%; padding: 8px 10px; border-radius: 6px;
+  border: 1px solid var(--kerb); background: var(--shoulder); color: var(--paint);
+}
+.field input::placeholder { color: #66727f; }
+.field input:focus, .field select:focus { border-color: var(--fog); outline: none; }
+.field input:focus-visible, .field select:focus-visible { outline: 2px solid var(--sodium); outline-offset: 1px; }
+.switch { display: flex; align-items: center; gap: 10px; cursor: pointer; user-select: none; }
+.switch input {
+  -webkit-appearance: none; appearance: none; margin: 0; flex: none;
+  width: 38px; height: 22px; border-radius: 11px; background: var(--kerb);
+  position: relative; cursor: pointer; transition: background .15s;
+}
+.switch input::after {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px;
+  border-radius: 50%; background: var(--fog); transition: transform .15s, background .15s;
+}
+.switch input:checked { background: rgba(243, 168, 59, .35); }
+.switch input:checked::after { transform: translateX(16px); background: var(--sodium); }
+.switch input:disabled { opacity: .5; cursor: default; }
+@media (prefers-reduced-motion: reduce) { .switch input, .switch input::after { transition: none; } }
+.hint { margin: 8px 0 0; color: var(--fog); font-size: 12.5px; }
+.nameplace { margin-top: 16px; border-top: 1px solid var(--kerb); padding-top: 10px; }
+.nameplace summary, .places summary { cursor: pointer; color: var(--glass); font-size: 14px; }
+.nameplace .row { display: flex; align-items: flex-end; gap: 16px; }
+.nameplace .row .switch { padding-bottom: 8px; }
+.field.narrow { width: 110px; flex: none; }
+.nameplace > .text { margin-top: 12px; }
+.text:disabled { opacity: .45; cursor: default; }
+.text:disabled:hover { background: none; }
+.text.small { padding: 3px 9px; font-size: 13px; }
+
+.monthbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 16px 14px 4px;
+}
+.monthbar h2 { margin: 0; font: 600 24px/1 var(--sign); }
+.step {
+  width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--kerb);
+  background: none; cursor: pointer; display: grid; place-items: center; color: var(--paint);
+}
+.step svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.4;
+  stroke-linecap: round; stroke-linejoin: round; }
+.step:hover:not(:disabled) { background: var(--shoulder); }
+.step:disabled { opacity: .3; cursor: default; }
+.totals {
+  margin: 10px 20px 0; display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px;
+}
+.totals div { border-top: 1px solid var(--kerb); padding-top: 6px; }
+.totals dt { color: var(--fog); font-size: 12px; }
+.totals dd { margin: 1px 0 0; font: 600 22px/1.1 var(--sign); font-variant-numeric: tabular-nums; }
+.totals .bizmiles dd { color: var(--sodium); }
+.trips-page .views { border-right: 0; padding-right: 0; }
+.exports { display: flex; gap: 8px; padding: 14px 20px 4px; }
+.exports .text { font-size: 14px; padding: 5px 11px; }
+.trip-row { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 9px 12px 9px 16px; }
+.trip-row .t { display: flex; align-items: center; gap: 8px; }
+.trip-row[data-business="true"]::before { background: var(--sodium); }
+.biz {
+  font: 600 11px/1 var(--text); color: var(--sodium); letter-spacing: .02em;
+  border: 1px solid rgba(243, 168, 59, .45); border-radius: 4px; padding: 2px 5px;
+}
+.places { margin: 18px 20px 0; border-top: 1px solid var(--kerb); padding-top: 12px; }
+.places ul { list-style: none; margin: 8px 0 0; padding: 0; }
+.places li {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px;
+  align-items: center; padding: 6px 0;
+}
+.places li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.places li small { color: var(--fog); font-size: 12px; }
+
 /* ------------------------------------------------------------ narrow */
 @media (max-width: 860px) {
   .layout {
@@ -339,6 +442,18 @@ a { color: var(--glass); }
   .map { height: 220px; }
   .stats dd { font-size: 20px; }
   .event .thumb { width: 96px; }
+  .trip-row { grid-template-columns: minmax(0, 1fr); }
+  .trips-page .layout { grid-template-areas: "rail" "player"; }
+  .trips-page .rail { border-bottom: 1px solid var(--kerb); padding-bottom: 12px; }
+  .trips-page .player { border-bottom: 0; }
+  .views { padding-right: 8px; }
+  .views a { padding: 4px 9px; }
+  .tripmap { height: 240px; }
+  .tripbody { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .monthbar { padding: 12px 10px 2px; }
+  .totals { margin: 8px 14px 0; }
+  .exports { padding: 12px 14px 2px; }
+  .places { margin: 14px 14px 0; }
   .seek.graph { height: 52px; }
   .seek .graph { height: 34px; }
 }

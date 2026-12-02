@@ -22,6 +22,12 @@ Environment:
                     (default SavedClips,SentryClips,RecentClips)
   WEBCOPY_GEOCODE   "nominatim" (default) names where everyday drives start
                     and end using OpenStreetMap's Nominatim; "off" to skip
+  WEBCOPY_GPS       comma list of folders under the archive holding the Pi's
+                    GPS drive logs (default GPSLogs); see trips.py
+  WEBCOPY_DATA      folder for the mileage log (business marks, places);
+                    default /web/data, or WEBCOPY_OUTPUT/.data if missing
+  WEBCOPY_API_PORT  port for the mileage API the viewer saves through
+                    (default 8081, 0 to turn it off)
 
 Telemetry: clips recorded while driving carry Tesla's per-frame telemetry
 (speed, gear, pedals, steering, blinkers, Autopilot, GPS, acceleration). It
@@ -44,6 +50,9 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import trips as trips_mod  # noqa: E402
 
 BUILD_VERSION = 1
 TELEMETRY_VERSION = 2   # telemetry + preview clip; bump to redo them
@@ -621,6 +630,9 @@ class Builder(object):
             os.path.join(self.work, "geocode.json"),
             os.environ.get("WEBCOPY_GEOCODE", "nominatim") != "off")
         self.driving = {}      # (path, size, mtime) -> bool
+        gps = [d.strip().strip("/") for d in os.environ.get(
+            "WEBCOPY_GPS", "GPSLogs").split(",") if d.strip()]
+        self.trips = trips_mod.TripIndex(source, gps, output, self.geocoder, log)
 
     def set_status(self, **kw):
         self.status.update(kw)
@@ -832,6 +844,13 @@ class Builder(object):
         })
         return len(events)
 
+    def scan_trips(self):
+        try:
+            found = self.trips.scan()
+            self.status["trips"] = len(found)
+        except Exception as e:  # trips must never stop the video builds
+            self.note_error("trips", str(e))
+
     def run_once(self):
         os.makedirs(self.work, exist_ok=True)
         jobs = self.jobs()
@@ -857,6 +876,7 @@ class Builder(object):
             todo.append((job, sig))
         self.prune_drives(by_id)
         self.write_index(by_id)
+        self.scan_trips()
         built = 0
         for n, (job, sig) in enumerate(todo):
             log("building %s (%d segments)" % (job["id"], len(job["segments"])))
@@ -889,6 +909,16 @@ def main():
         pass
     builder = Builder(SOURCE, OUTPUT)
     interval = env_int("WEBCOPY_INTERVAL", 600)
+    port = env_int("WEBCOPY_API_PORT", 8081)
+    if port:
+        data = os.environ.get("WEBCOPY_DATA", "/web/data")
+        if not os.path.isdir(data) or not os.access(data, os.W_OK):
+            data = os.path.join(OUTPUT, ".data")
+        try:
+            trips_mod.serve(trips_mod.MileageStore(os.path.join(data, "mileage.json")),
+                            port, log)
+        except OSError as e:
+            log("mileage API not started: %s" % e)
     log("web copies: %s -> %s, tile %dx%d, crf %d" % (
         SOURCE, OUTPUT, builder.tile[0], builder.tile[1], builder.crf))
     once = "--once" in sys.argv

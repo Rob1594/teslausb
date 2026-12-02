@@ -22,7 +22,7 @@ the Pi snapshots that image and archives clips to a server when it's on Wi-Fi.
 | `run/sensehat-logger` | `/root/bin/` | Python, `sensehat-logger.service` when `SENSE_HAT=true`. Sense HAT over I2C (smbus): g-forces with self-learned mount orientation (`-imu.csv` per drive), cabin env, LED matrix, joystick. Status `/tmp/sense_status.json` |
 | `run/teslausb-tools` | `/root/bin/` | Python. Tools tab backend (`cgi-bin/tools.sh`): restart services, update from REPO/BRANCH on GitHub (no reboot), redacted support bundle, shutdown, Sense HAT commands (`/tmp/sense_cmd.json`). Changes need web login or `TOOLS_ALLOW_NO_AUTH=true` |
 | `teslausb-www/html/` | `/var/www/html/` | Web UI. `index.html` is one big page; tabs are radio buttons `#tab1..#tab9` (tab9 = Dashboard, default) |
-| `nas/webcopy/` | archive server (TrueNAS custom app `teslacam-web`, port 5001) | Not on the Pi. `builder.py` makes one 6-camera grid MP4 per archived event from the read-only archive; `viewer/` plays them. See its README |
+| `nas/webcopy/` | archive server (TrueNAS custom app `teslacam-web`, port 5001) | Not on the Pi. `builder.py` makes one 6-camera grid MP4 per archived event from the read-only archive; `viewer/` plays them. `trips.py` turns Pi GPS logs into trips and runs the mileage-log API (`viewer/trips.html`). See its README |
 | `teslausb-www/html/cgi-bin/*.sh` | `/var/www/html/cgi-bin/` | CGI via nginx + fcgiwrap, run as `www-data`, which has passwordless sudo |
 
 Runtime state files: `/tmp/archive_status.json` (current state, written by

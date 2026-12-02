@@ -39,7 +39,26 @@ day folders) older than DAYS (default 90) from the archive; run it daily from
 cron. Saved and Sentry events are never touched, and the builder removes the
 web copies of pruned drives on its next scan.
 
-There is no login: keep port 5001 on the home network or a private VPN.
+## Trips and mileage log
 
-Tests: `python3 -m pytest tests/test_webcopy_builder.py` (needs ffmpeg for
-the end-to-end test).
+`trips.html` lists every drive by month: route, speed graph, miles, time,
+top and average speed, and launch times. Trips come from the GPS logs that
+TeslaUSB's `gps-logger` writes and archives to `GPSLogs/` (set
+`WEBCOPY_GPS` for more folders; a drive logged by two Pis is counted once),
+so drives with encrypted or unarchived video are included. Drives with
+only Tesla telemetry (from the web copies) fill in where no GPS log exists.
+
+Each trip can be marked as business with a purpose and a note, and the end
+of a trip can be saved as a named place (a business place makes trips to or
+from it count as business automatically). "Export month" and "Export year"
+download a CSV for a mileage log. Marks and places are kept in
+`mileage.json` in the DATA folder, separate from the copies, and saved
+through a small API in the builder (`trips.py`, port 8081, proxied by nginx
+at `/api/`; changes need JSON and an `X-Requested-With: teslacam-web`
+header). Back up the DATA folder.
+
+There is no login: keep port 5001 on the home network or a private VPN.
+Anyone who can open the page can change the mileage log.
+
+Tests: `python3 -m pytest tests/test_webcopy_builder.py
+tests/test_webcopy_trips.py` (the builder's end-to-end test needs ffmpeg).

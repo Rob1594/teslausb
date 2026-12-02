@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#1b222c">
+<title>Trips</title>
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="trips-page">
+<header class="bar">
+  <h1 class="brand">Dashcam archive</h1>
+  <nav class="filters views" aria-label="Views">
+    <a href="./">Clips</a>
+    <a href="trips.html" aria-current="page">Trips</a>
+  </nav>
+  <p class="status" id="status" aria-live="polite"></p>
+</header>
+
+<main class="layout">
+  <section class="player tripview" id="detail" aria-label="Trip">
+    <div class="eventhead">
+      <div>
+        <h2 id="t-place">Pick a trip</h2>
+        <p id="t-when" class="when"></p>
+      </div>
+      <nav class="links" aria-label="Trip links">
+        <a id="t-video" hidden>Watch the drive</a>
+      </nav>
+    </div>
+
+    <div class="tripmap map" id="map"></div>
+    <div class="speedgraph" id="speedwrap">
+      <svg id="speed" preserveAspectRatio="none" aria-hidden="true"></svg>
+      <p class="graphtip" id="speedtip" hidden></p>
+      <div class="axis" id="speedaxis" aria-hidden="true"></div>
+    </div>
+
+    <div class="tripbody">
+      <dl class="stats" id="t-stats"></dl>
+
+      <form class="logform" id="logform" autocomplete="off">
+        <h3>Mileage log</h3>
+        <label class="switch">
+          <input type="checkbox" id="f-business">
+          <span>Business trip</span>
+        </label>
+        <p class="hint" id="f-auto" hidden></p>
+        <label class="field">
+          <span>Purpose or client</span>
+          <input type="text" id="f-purpose" maxlength="200" list="purposes" placeholder="Who you went to see, and why">
+        </label>
+        <label class="field">
+          <span>Note</span>
+          <input type="text" id="f-note" maxlength="200" placeholder="Tolls, parking, anything else">
+        </label>
+        <datalist id="purposes"></datalist>
+
+        <details class="nameplace" id="nameplace">
+          <summary>Name where this trip ended</summary>
+          <p class="hint">Trips that start or end within the radius of a named place show its name. Mark it as a business place and trips to it are counted as business automatically.</p>
+          <label class="field">
+            <span>Name</span>
+            <input type="text" id="p-name" maxlength="200" placeholder="Client office, Home">
+          </label>
+          <div class="row">
+            <label class="field narrow">
+              <span>Radius</span>
+              <select id="p-radius">
+                <option value="100">100 m</option>
+                <option value="150" selected>150 m</option>
+                <option value="300">300 m</option>
+                <option value="600">600 m</option>
+              </select>
+            </label>
+            <label class="switch">
+              <input type="checkbox" id="p-business">
+              <span>Business place</span>
+            </label>
+          </div>
+          <button type="button" class="text" id="p-save">Save place</button>
+        </details>
+      </form>
+    </div>
+  </section>
+
+  <aside class="rail" aria-label="Trips">
+    <div class="monthbar">
+      <button type="button" class="step" id="m-prev" aria-label="Previous month">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7"/></svg>
+      </button>
+      <h2 id="m-title">Trips</h2>
+      <button type="button" class="step" id="m-next" aria-label="Next month">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
+      </button>
+    </div>
+    <dl class="totals" id="totals"></dl>
+    <div class="exports">
+      <button type="button" class="text" id="x-month">Export month</button>
+      <button type="button" class="text" id="x-year">Export year</button>
+    </div>
+    <ol class="days" id="days"></ol>
+    <details class="places" id="places">
+      <summary>Named places</summary>
+      <ul id="placelist"></ul>
+    </details>
+    <p class="note" id="note"></p>
+  </aside>
+</main>
+<script src="vendor/leaflet/leaflet.js"></script>
+<script src="trips.js"></script>
+</body>
+</html>
