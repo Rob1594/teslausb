@@ -403,6 +403,8 @@ def sense_info(now=None):
     marks = read_json(DRIVE_MARKS) or []
     return {
         "running": running,
+        "present": status.get("present", True) if running else None,
+        "error": status.get("error") if running else None,
         "calibrated": bool(status.get("calibrated")),
         "has_gravity": bool(status.get("has_gravity")),
         "learning": status.get("learning", 0),

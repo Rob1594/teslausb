@@ -24,9 +24,11 @@ Needs python3-serial for "run". Python 3.5+.
 """
 
 import calendar
+import collections
 import csv
 import glob
 import json
+import math
 import os
 import subprocess
 import sys
@@ -43,8 +45,15 @@ RATE_HZ = int(os.environ.get("GPS_RATE_HZ", "10"))
 SET_CLOCK = os.environ.get("GPS_SET_CLOCK", "true") == "true"
 
 MPH_PER_KNOT = 1.150779
-DRIVE_START_MPH = 5.0     # open a drive log above this speed
+DRIVE_START_MPH = 5.0     # movement above this may be the start of a drive
 DRIVE_IDLE_MPH = 2.0      # below this counts as stopped
+# A parked GPS, indoors above all, drifts and reads 5-7 mph now and then. A
+# drive log only opens once the car is clearly moving: past DRIVE_CONFIRM_MPH
+# or DRIVE_CONFIRM_M from where it started moving. The log still begins where
+# the car pulled away (kept in a PREROLL_SECS buffer).
+DRIVE_CONFIRM_MPH = 10.0
+DRIVE_CONFIRM_M = 100.0
+PREROLL_SECS = 60.0
 DRIVE_END_SECS = 300      # close the drive log after this long stopped
 STANDSTILL_MPH = 0.5      # a launch starts from below this
 RUN_TARGETS = (30, 60, 100)
@@ -295,6 +304,13 @@ class RunDetector(object):
 
 # ---------------------------------------------------------------- drive log
 
+def distance_m(lat1, lon1, lat2, lon2):
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lon2 - lon1)
+    h = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * 6371008.8 * math.asin(min(1.0, math.sqrt(h)))
+
+
 class DriveLog(object):
     def __init__(self, log_dir):
         self.log_dir = log_dir
@@ -303,19 +319,59 @@ class DriveLog(object):
         self.writer = None
         self.stopped_since = None
         self.runs = []
+        self.pending = collections.deque()
 
     @property
     def active(self):
         return self.handle is not None
 
+    def _confirmed(self, mph):
+        """Moving for real: fast enough, or far enough from where it began."""
+        if mph >= DRIVE_CONFIRM_MPH:
+            return True
+        first = None
+        for r in self.pending:
+            if float(r["mph"]) >= DRIVE_START_MPH:
+                first = r
+                break
+        if first is None:
+            return False
+        last = self.pending[-1]
+        try:
+            moved = distance_m(float(first["lat"]), float(first["lon"]),
+                               float(last["lat"]), float(last["lon"]))
+        except (TypeError, ValueError):
+            return False
+        return moved >= DRIVE_CONFIRM_M
+
     def feed(self, row):
         mph = float(row["mph"])
         epoch = float(row["epoch"])
         if not self.active:
-            if mph >= DRIVE_START_MPH:
-                self._open(epoch)
-            else:
+            self.pending.append(row)
+            while self.pending and epoch - float(self.pending[0]["epoch"]) > PREROLL_SECS:
+                self.pending.popleft()
+            if mph < DRIVE_START_MPH and all(
+                    float(r["mph"]) < DRIVE_START_MPH for r in self.pending):
                 return
+            if not self._confirmed(mph):
+                return
+            # Start at the last standstill before the car got going.
+            rows = list(self.pending)
+            start = 0
+            for i, r in enumerate(rows):
+                if float(r["mph"]) < DRIVE_IDLE_MPH:
+                    start = i
+            self.pending.clear()
+            self._open(float(rows[start]["epoch"]))
+            for r in rows[start:]:
+                self._write(r)
+            return
+        self._write(row)
+
+    def _write(self, row):
+        mph = float(row["mph"])
+        epoch = float(row["epoch"])
         self.writer.writerow(row)
         if mph < DRIVE_IDLE_MPH:
             if self.stopped_since is None:
@@ -354,6 +410,7 @@ class DriveLog(object):
         self.path = self.handle = self.writer = None
         self.stopped_since = None
         self.runs = []
+        self.pending.clear()
 
 
 def finish_leftovers(log_dir):
@@ -493,14 +550,31 @@ def wait_for_gps():
 
 
 def run():
+    """Log forever. A GPS that is missing, unplugged or stops talking puts
+    us back to waiting for it (status "present": false) rather than exiting,
+    so systemd isn't left restarting us every few seconds."""
     if os.path.isdir(LOG_DIR):
         finish_leftovers(LOG_DIR)
-    port, rate_hz, device = wait_for_gps()
-    if rate_hz == RATE_HZ:
-        log("GPS open on %s at 115200 baud, %d Hz" % (device, rate_hz))
-    else:
-        log("GPS won't accept commands (check the TX pin, header pin 8); "
-            "logging at 9600 baud, %d Hz" % rate_hz)
+    while True:
+        port, rate_hz, device = wait_for_gps()
+        if rate_hz == RATE_HZ:
+            log("GPS open on %s at 115200 baud, %d Hz" % (device, rate_hz))
+        else:
+            log("GPS won't accept commands (check the TX pin, header pin 8); "
+                "logging at 9600 baud, %d Hz" % rate_hz)
+        try:
+            log_from(port, rate_hz, device)
+        except (IOError, OSError) as e:
+            log("lost the GPS (%s); waiting for it to come back" % e)
+        finally:
+            try:
+                port.close()
+            except (IOError, OSError):
+                pass
+        time.sleep(2)
+
+
+def log_from(port, rate_hz, device):
     drive = DriveLog(LOG_DIR)
     runs = RunDetector()
     gga = {}
@@ -517,7 +591,7 @@ def run():
             if msg is None:
                 if time.time() - last_good > 10:
                     # e.g. the module lost power and fell back to 9600 baud;
-                    # exit so systemd restarts us and we probe again
+                    # run() goes back to probing for it
                     raise IOError("no valid GPS data for 10 seconds")
                 continue
             last_good = time.time()

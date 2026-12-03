@@ -423,8 +423,10 @@ Requires=mutable.mount
 [Service]
 Type=simple
 ExecStart=/usr/bin/python3 /root/bin/gps-logger run
-Restart=always
-RestartSec=10
+# Missing hardware isn't a crash: the logger waits for it and says so on
+# the Dashboard. Restart only after a real failure, and not in a tight loop.
+Restart=on-failure
+RestartSec=30
 $env_line
 
 [Install]
@@ -474,8 +476,10 @@ Requires=mutable.mount
 [Service]
 Type=simple
 ExecStart=/usr/bin/python3 /root/bin/sensehat-logger run
-Restart=always
-RestartSec=10
+# Missing hardware isn't a crash: the logger waits for it and says so on
+# the Dashboard. Restart only after a real failure, and not in a tight loop.
+Restart=on-failure
+RestartSec=30
 Environment=SENSE_LED_ROTATION=${SENSE_LED_ROTATION:-0}
 
 [Install]

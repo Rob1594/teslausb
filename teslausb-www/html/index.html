@@ -3793,6 +3793,14 @@ function renderSense(m) {
   card.hidden = false;
   const badge = document.getElementById("dash-motion-state");
   if (!m.running) { badge.textContent = "Logger stopped"; badge.className = "badge bad"; }
+  else if (m.present === false) {
+    badge.textContent = "No Sense HAT found"; badge.className = "badge warn";
+    document.getElementById("dash-motion").innerHTML = '<div class="muted small">' +
+      "The logger is waiting for a Sense HAT and checks again every few minutes. " +
+      "Shut the Pi down before fitting one, then power it back on.</div>";
+    cabin.hidden = true;
+    return;
+  }
   else if (m.logging) { badge.textContent = "Recording drive"; badge.className = "badge ok"; }
   else if (m.calibrated) { badge.textContent = "Ready"; badge.className = "badge ok"; }
   else { badge.textContent = "Learning mount"; badge.className = "badge warn"; }

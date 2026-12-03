@@ -131,9 +131,9 @@ def test_two_launches_after_stopping(gl):
     assert runs[1]["times"]["0-60"] < runs[0]["times"]["0-60"]
 
 
-def row(gl, epoch, mph):
-    return {"time_utc": gl.iso_utc(epoch), "epoch": "%.2f" % epoch, "lat": 40.0,
-            "lon": -74.0, "mph": mph, "course": 0.0, "alt_m": "", "sats": "",
+def row(gl, epoch, mph, lat=40.0, lon=-74.0):
+    return {"time_utc": gl.iso_utc(epoch), "epoch": "%.2f" % epoch, "lat": lat,
+            "lon": lon, "mph": mph, "course": 0.0, "alt_m": "", "sats": "",
             "hdop": "", "fix": ""}
 
 
@@ -144,6 +144,8 @@ def test_drive_log_opens_on_movement_and_closes_after_stop(gl):
     drive.feed(row(gl, start, 1.0))
     assert not drive.active
     drive.feed(row(gl, start + 1, 6.0))
+    assert not drive.active                    # could still be GPS drift
+    drive.feed(row(gl, start + 2, 12.0))
     assert drive.active and drive.path.endswith(".csv.part")
     drive.add_run({"times": {"0-60": 4.1}})
     for i in range(400):                       # parked for 400 s at 1 Hz
@@ -155,7 +157,8 @@ def test_drive_log_opens_on_movement_and_closes_after_stop(gl):
     assert csv_name.startswith("drive-") and not csv_name.endswith(".part")
     with open(os.path.join(log_dir, csv_name)) as f:
         rows = list(csv.DictReader(f))
-    assert rows[0]["mph"] == "6.0" and len(rows) > 300
+    # The log starts at the standstill before the car pulled away.
+    assert [r["mph"] for r in rows[:3]] == ["1.0", "6.0", "12.0"] and len(rows) > 300
     runs = json.load(open(os.path.join(log_dir, csv_name[:-4] + "-runs.json")))
     assert runs[0]["times"]["0-60"] == 4.1
 
@@ -223,3 +226,36 @@ def test_sky_view_groups_multi_part_gsv(gl):
     assert [s["system"] for s in snap["sats"]].count("GLONASS") == 2
     # stale groups drop out
     assert sky.snapshot(200.0, {"fix": False, "hdop": None, "sats": 0}, 10)["sats"] == []
+
+
+def test_parked_gps_drift_opens_no_drive(gl):
+    """A Pi indoors: speed readings of 5-7 mph that never go anywhere."""
+    drive = gl.DriveLog(str(gl._tmp / "GPSLogs"))
+    start = 1796000000.0
+    for i in range(36000):                     # an hour at 10 Hz
+        mph = 6.5 if (i // 40) % 5 == 0 else 1.5
+        wobble = 0.0002 * ((i // 300) % 3)     # ~20 m of wander
+        drive.feed(row(gl, start + i * 0.1, mph, 40.0 + wobble, -74.0 + wobble))
+    assert not drive.active
+    assert not os.path.isdir(str(gl._tmp / "GPSLogs")) or not os.listdir(str(gl._tmp / "GPSLogs"))
+    assert len(drive.pending) <= 601           # the buffer stays bounded
+
+
+def test_slow_drive_opens_once_it_gets_somewhere(gl):
+    """Creeping out of a car park under 10 mph still counts after 100 m."""
+    drive = gl.DriveLog(str(gl._tmp / "GPSLogs"))
+    start = 1796000000.0
+    drive.feed(row(gl, start, 0.0))
+    lat = 40.0
+    for i in range(1, 200):
+        lat += 7.0 * 0.44704 / 111195.0        # 7 mph north, 1 Hz
+        drive.feed(row(gl, start + i, 7.0, lat))
+        if drive.active:
+            break
+    # 100 m at 7 mph is about 32 s
+    assert drive.active and 28 <= i <= 36
+    drive.close()
+    name = [f for f in os.listdir(str(gl._tmp / "GPSLogs")) if f.endswith(".csv")][0]
+    with open(os.path.join(str(gl._tmp / "GPSLogs"), name)) as f:
+        rows = list(csv.DictReader(f))
+    assert rows[0]["mph"] == "0.0" and len(rows) == i + 1

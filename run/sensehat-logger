@@ -998,10 +998,58 @@ def watch_live():
         sys.stdout.write("\n")
 
 
+WAIT_FIRST = 30.0
+WAIT_MAX = 300.0
+
+
+def serve(make_hat=None, sleep=time.sleep, forever=True):
+    """Run the logger. With no Sense HAT on the bus (or no I2C, or no smbus)
+    write a "present": false status and check again, every 30 s at first and
+    then up to every 5 minutes, instead of exiting and being restarted by
+    systemd every few seconds. Losing the HAT mid-drive goes back to waiting."""
+    make_hat = make_hat or SenseHat
+    wait = WAIT_FIRST
+    reason = None
+    while True:
+        try:
+            hat = make_hat()
+            logger = Logger(hat)
+            hat.init_imu()
+        except ImportError:
+            problem = "python3-smbus isn't installed"
+        except (IOError, OSError) as e:
+            problem = "no Sense HAT found (%s)" % e
+        else:
+            if reason:
+                log("Sense HAT found")
+            reason = None
+            wait = WAIT_FIRST
+            try:
+                logger.run()
+                problem = "Sense HAT logger stopped"
+            except (IOError, OSError) as e:
+                problem = "lost the Sense HAT (%s)" % e
+        if problem != reason:
+            log("%s; checking again every %d s to %d min" % (
+                problem, int(WAIT_FIRST), int(WAIT_MAX // 60)))
+            reason = problem
+        end = time.time() + wait
+        while True:
+            write_json(STATUS_FILE, {"time": int(time.time()), "present": False,
+                                     "error": problem, "logging": False})
+            left = end - time.time()
+            if left <= 0:
+                break
+            sleep(min(5.0, left))
+        if not forever:
+            return problem
+        wait = min(WAIT_MAX, wait * 2)
+
+
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else "status"
     if cmd == "run":
-        Logger(SenseHat()).run()
+        serve()
     elif cmd == "status":
         print(json.dumps(read_json(STATUS_FILE, {"running": False}), indent=1))
     elif cmd == "test":

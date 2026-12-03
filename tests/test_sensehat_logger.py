@@ -7,6 +7,7 @@ import math
 import os
 import random
 import struct
+import time
 
 import pytest
 
@@ -310,3 +311,49 @@ def test_web_commands(sh, monkeypatch):
     logger.handle_command(10.0)
     assert logger.orient.up is None
     assert json.load(open(str(sh._tmp / "calib.json")))["up"] is None
+
+
+def test_serve_waits_quietly_without_a_hat(sh, monkeypatch):
+    def no_hat():
+        raise OSError("[Errno 2] No such file or directory: '/dev/i2c-1'")
+    clock = [1000.0]
+    monkeypatch.setattr(sh.time, "time", lambda: clock[0])
+    naps = []
+
+    def nap(s):
+        naps.append(s)
+        clock[0] += s
+    problem = sh.serve(make_hat=no_hat, sleep=nap, forever=False)
+    assert problem.startswith("no Sense HAT found")
+    status = json.load(open(str(sh._tmp / "status.json")))
+    assert status["present"] is False and "i2c-1" in status["error"]
+    assert sum(naps) == 30.0 and max(naps) <= 5.0
+
+
+def test_serve_backs_off_and_finds_the_hat_later(sh, monkeypatch):
+    attempts = []
+
+    class Gone(Exception):
+        pass
+
+    class Hat(object):
+        def init_imu(self):
+            raise OSError("LSM9DS1 not found at 0x6a")
+
+    def make_hat():
+        attempts.append(time.time())
+        if len(attempts) == 3:
+            raise Gone()
+        return Hat()
+
+    clock = [1000.0]
+    monkeypatch.setattr(sh.time, "time", lambda: clock[0])
+    naps = []
+
+    def nap(s):
+        naps.append(s)
+        clock[0] += s
+    with pytest.raises(Gone):
+        sh.serve(make_hat=make_hat, sleep=nap)
+    # waited 30 s, then 60 s, between the three tries
+    assert attempts == [1000.0, 1030.0, 1090.0]
