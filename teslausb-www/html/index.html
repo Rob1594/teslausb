@@ -3701,7 +3701,7 @@ function fmtRunTime(utc) {
   return isNaN(d) ? "" : d.toLocaleString([], {month: "short", day: "numeric", hour: "numeric", minute: "2-digit"});
 }
 
-function renderGps(g) {
+function renderGps(g, rs, now) {
   const card = document.getElementById("dash-gps-card");
   if (!g) { card.hidden = true; return; }
   card.hidden = false;
@@ -3742,7 +3742,22 @@ function renderGps(g) {
   } else {
     html += '<div class="muted" style="margin-top:10px">No launches recorded yet. Times are measured from a full stop.</div>';
   }
+  html += remoteSyncHtml(rs, now);
   document.getElementById("dash-gps").innerHTML = html;
+}
+
+// Drive logs uploaded over the VPN while away (run/remote-sync).
+function remoteSyncHtml(rs, now) {
+  if (!rs) return "";
+  const cls = {idle: "ok", uploading: "ok", home: "", waiting: "warn", error: "warn", stopped: "bad"}[rs.state] || "";
+  let html = '<div class="muted small" style="margin-top:10px">Drive logs on the road</div>' +
+    kv("Upload", esc(rs.message || rs.state || "–"), cls);
+  if (rs.pending) html += kv("Waiting to upload", esc(String(rs.pending)) + (rs.pending === 1 ? " log" : " logs"));
+  if (rs.last_upload) {
+    html += kv("Last upload", esc(fmtAgo(rs.last_upload, now || Date.now() / 1000)) +
+      (rs.last_files ? " · " + esc(String(rs.last_files)) + (rs.last_files === 1 ? " log" : " logs") : ""));
+  }
+  return html;
 }
 
 function fmtG(v) { return typeof v === "number" ? v.toFixed(2) + " g" : "–"; }
@@ -3900,9 +3915,10 @@ function renderTools(t) {
   auth.textContent = t.can_edit ? "" : "Needs web login";
   auth.className = t.can_edit ? "badge" : "badge warn";
   auth.hidden = !!t.can_edit;
-  const names = {archive: "Archiving (archiveloop)", gps: "GPS logger", sense: "Sense HAT logger"};
+  const names = {archive: "Archiving (archiveloop)", gps: "GPS logger", sense: "Sense HAT logger",
+                 remote: "Drive-log upload on the road"};
   let html = "";
-  ["archive", "gps", "sense"].forEach(function(k) {
+  ["archive", "gps", "sense", "remote"].forEach(function(k) {
     const s = (t.services || {})[k] || {};
     if (k !== "archive" && s.enabled !== "enabled" && s.active !== "active") return;
     const ok = s.active === "active";
@@ -4143,7 +4159,7 @@ function refreshDashboard() {
       renderStorage(d.storage || {}, d.time);
       renderNetwork(d.network);
       renderClips(d.clips || {}, d.time);
-      renderGps(d.gps);
+      renderGps(d.gps, d.remote_sync, d.time);
       renderSense(d.sense);
     })
     .catch(function() {

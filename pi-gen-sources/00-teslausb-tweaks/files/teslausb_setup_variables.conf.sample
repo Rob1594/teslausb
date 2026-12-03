@@ -532,6 +532,21 @@ export TEMPERATURE_POSTARCHIVE=true
 #export SENSE_HAT=true
 #export SENSE_LED_ROTATION=0
 
+# Upload drive logs on the road. With NetBird (or another VPN) connecting the
+# Pi to the archive server, the GPS and Sense HAT logs of each drive go up as
+# soon as the Pi is on any network with internet, e.g. a phone hotspot. Only
+# the logs (a few MB per drive): clips still wait for home Wi-Fi. Needs a
+# CIFS archive; the share, user and password are the same as at home.
+# NETBIRD=true installs NetBird (settings kept in /mutable); then connect the
+# Pi once with: sudo /root/bin/netbird-setup join   (asks for a setup key).
+# REMOTE_ARCHIVE_SERVER is the archive server's VPN address, not its home one.
+# NETBIRD_MANAGEMENT_URL is only for a self-hosted NetBird.
+#export NETBIRD=true
+#export NETBIRD_MANAGEMENT_URL=https://netbird.example.com
+#export REMOTE_SYNC=logs
+#export REMOTE_ARCHIVE_SERVER=100.64.0.10
+#export REMOTE_SYNC_INTERVAL=300
+
 # The Tools tab's maintenance actions (restart services, update from GitHub,
 # support bundle, shutdown, Sense HAT controls) need the web login
 # (WEB_USERNAME/WEB_PASSWORD). Set this to allow them without a login.

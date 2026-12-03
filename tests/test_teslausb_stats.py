@@ -118,7 +118,8 @@ def test_clip_stats_counts_and_skips_dangling(ts, tmp_path):
 
 def test_collect_runs_without_pi_hardware(ts):
     data = ts.collect()
-    assert set(data) == {"time", "archive", "system", "storage", "network", "clips", "gps", "sense"}
+    assert set(data) == {"time", "archive", "system", "storage", "network", "clips", "gps", "sense",
+                         "remote_sync"}
     json.dumps(data)
 
 
@@ -196,3 +197,19 @@ def test_gps_recent_runs_get_peak_g(ts, monkeypatch):
     monkeypatch.setattr(ts, "GPS_RUNS", str(runs))
     monkeypatch.setattr(ts, "SENSE_RUN_PEAKS", str(peaks))
     assert ts.gps_info(now)["recent"][0]["peak_g"] == 0.81
+
+
+def test_remote_sync_info(ts, monkeypatch):
+    status = ts._tmp / "remote_sync.json"
+    last = ts._tmp / "remote_sync_last.json"
+    monkeypatch.setattr(ts, "REMOTE_SYNC_STATUS", str(status))
+    monkeypatch.setattr(ts, "REMOTE_SYNC_LAST", str(last))
+    assert ts.remote_sync_info() is None
+    status.write_text('{"state": "off", "message": "Off.", "pending": 0, "time": 1000}')
+    assert ts.remote_sync_info(now=1010) is None
+    status.write_text('{"state": "waiting", "message": "Not reachable.", "pending": 2, "time": 1000}')
+    last.write_text('{"time": 900, "files": 3, "bytes": 1234}')
+    info = ts.remote_sync_info(now=1010)
+    assert info["state"] == "waiting" and info["pending"] == 2
+    assert info["last_upload"] == 900 and info["last_files"] == 3
+    assert ts.remote_sync_info(now=1000 + 3600)["state"] == "stopped"

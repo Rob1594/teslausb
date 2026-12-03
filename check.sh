@@ -16,6 +16,8 @@ shellcheck --exclude=SC1091 \
            ./run/mountimage \
            ./run/mountoptsforimage \
            ./run/remountfs_rw \
+           ./run/remote-sync \
+           ./run/netbird-setup \
            ./run/send-push-message \
            ./run/temperature_monitor \
            ./run/waitforidle

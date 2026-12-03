@@ -489,6 +489,54 @@ EOF
   log_progress "Sense HAT logger enabled (takes effect after reboot)"
 }
 
+# Drive-log upload on the road (REMOTE_SYNC=logs) and NetBird (NETBIRD=true).
+# See run/remote-sync and run/netbird-setup.
+function check_and_install_remote_sync () {
+  local install_path="$1"
+
+  copy_script run/netbird-setup "$install_path"
+  if [ "${NETBIRD:-false}" = "true" ]
+  then
+    log_progress "Installing NetBird"
+    if ! "$install_path/netbird-setup" install
+    then
+      log_progress "NetBird install failed; continuing without it"
+    fi
+  fi
+
+  if [ "${REMOTE_SYNC:-}" != "logs" ]
+  then
+    systemctl disable remote-sync.service &> /dev/null || true
+    return 0
+  fi
+  if [ "${ARCHIVE_SYSTEM:-none}" != "cifs" ] || [ -z "${REMOTE_ARCHIVE_SERVER:-}" ]
+  then
+    log_progress "REMOTE_SYNC needs ARCHIVE_SYSTEM=cifs and REMOTE_ARCHIVE_SERVER; not enabling it"
+    systemctl disable remote-sync.service &> /dev/null || true
+    return 0
+  fi
+
+  log_progress "Installing remote drive-log upload"
+  copy_script run/remote-sync "$install_path"
+  cat << EOF > /lib/systemd/system/remote-sync.service
+[Unit]
+Description=TeslaUSB drive-log upload over VPN
+After=mutable.mount network-online.target
+Requires=mutable.mount
+
+[Service]
+Type=simple
+ExecStart=/bin/bash /root/bin/remote-sync loop
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl enable remote-sync.service
+  log_progress "Remote drive-log upload enabled (takes effect after reboot)"
+}
+
 function install_archive_scripts () {
   local install_path="$1"
   local archive_module="$2"
@@ -946,6 +994,7 @@ install_archive_scripts /root/bin "$archive_module"
 /tmp/verify-and-configure-archive.sh
 check_and_install_gps_logger /root/bin
 check_and_install_sense_hat /root/bin
+check_and_install_remote_sync /root/bin
 
 systemctl disable teslausb.service || true
 

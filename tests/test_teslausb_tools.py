@@ -92,7 +92,7 @@ def test_get_status_reports_can_edit(tt, monkeypatch):
     monkeypatch.setattr(tt, "run", lambda cmd, timeout=15: "")
     st, body, _ = call(tt, monkeypatch, method="GET", user="")
     assert st == "Status: 200 OK" and body["can_edit"] is False
-    assert body["version"]["repo"] == "ExampleUser" and set(body["services"]) == {"archive", "gps", "sense"}
+    assert body["version"]["repo"] == "ExampleUser" and set(body["services"]) == {"archive", "gps", "sense", "remote"}
 
 
 def test_restart_only_known_services(tt, monkeypatch):

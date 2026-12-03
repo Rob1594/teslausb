@@ -1,0 +1,230 @@
+#!/bin/bash -eu
+#
+# Upload finished drive logs (GPS and Sense HAT) to the archive server over a
+# VPN such as NetBird while the Pi is away from home, e.g. on a phone hotspot.
+#
+# Only the logs in /mutable/GPSLogs go this way (a few MB per drive). Clips
+# wait for home Wi-Fi, where archiveloop archives everything as before. The
+# logs are copied, not moved: archiveloop still moves them at home, and finds
+# the ones uploaded here already there, so it only deletes them from the Pi.
+#
+# Settings (/root/teslausb_setup_variables.conf):
+#   REMOTE_SYNC=logs              turn it on
+#   REMOTE_ARCHIVE_SERVER=<ip>    the archive server's VPN address
+#   REMOTE_SYNC_INTERVAL=300      seconds between checks (optional)
+# The share, user and password are the same as the home archive's.
+#
+# Usage: remote-sync loop     check every REMOTE_SYNC_INTERVAL seconds
+#        remote-sync once     check and upload now
+#        remote-sync status   print the current status
+
+export LC_ALL=C   # comm and sort must agree on order
+
+SRC=${REMOTE_SYNC_SRC:-/mutable/GPSLogs}
+DONE_FILE=${REMOTE_SYNC_DONE:-/mutable/remote_sync_done.txt}
+STATUS_FILE=${REMOTE_SYNC_STATUS:-/tmp/remote_sync.json}
+LAST_FILE=${REMOTE_SYNC_LAST:-/mutable/remote_sync_last.json}
+ARCHIVE_STATUS=${TESLAUSB_ARCHIVE_STATUS:-/tmp/archive_status.json}
+MOUNT_POINT=${REMOTE_SYNC_MOUNT:-/tmp/remote-archive}
+FSTAB=${REMOTE_SYNC_FSTAB:-/etc/fstab}
+REACHABLE=${REMOTE_SYNC_REACHABLE:-/root/bin/archive-is-reachable.sh}
+LOCK_FILE=${REMOTE_SYNC_LOCK:-/tmp/remote-sync.lock}
+LOG_FILE=${REMOTE_SYNC_LOG:-/mutable/remote-sync.log}
+
+function log () {
+  echo "$(date): $*" >> "$LOG_FILE" 2> /dev/null || true
+  if [ "$(stat --format=%s "$LOG_FILE" 2> /dev/null || echo 0)" -gt 200000 ]
+  then
+    tail -n 1000 "$LOG_FILE" > "$LOG_FILE.new" && mv "$LOG_FILE.new" "$LOG_FILE" || true
+  fi
+}
+
+function load_config () {
+  if [ -n "${REMOTE_SYNC_CONF:-}" ]
+  then
+    # shellcheck disable=SC1090
+    source "$REMOTE_SYNC_CONF"
+  else
+    # shellcheck disable=SC1091
+    source /root/bin/envsetup.sh
+    read_setup_variables > /dev/null
+  fi
+}
+
+function json_string () {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  printf '"%s"' "$s"
+}
+
+# Usage: set_state STATE MESSAGE PENDING
+function set_state () {
+  local json
+  json="{\"state\": $(json_string "$1"), \"message\": $(json_string "$2"), \"pending\": $3, \"time\": $(date +%s)}"
+  echo "$json" > "$STATUS_FILE.new" && mv "$STATUS_FILE.new" "$STATUS_FILE" || true
+}
+
+# One line per finished log: name, size, modification time (tab separated).
+function list_logs () {
+  [ -d "$SRC" ] || return 0
+  find "$SRC" -maxdepth 1 -type f ! -name '*.part' ! -name '*.tmp' ! -name '.*' \
+    -printf '%f\t%s\t%T@\n' 2> /dev/null | sort || true
+}
+
+# The archive share's mount options from archiveloop's fstab line, minus noauto.
+function share_and_options () {
+  local line
+  line=$(awk '$2 == "/mnt/archive" && $3 == "cifs" { print; exit }' "$FSTAB" 2> /dev/null || true)
+  [ -n "$line" ] || return 1
+  local src opts share
+  src=$(awk '{ print $1 }' <<< "$line")
+  opts=$(awk '{ print $4 }' <<< "$line")
+  share=${src#//}
+  share=${share#*/}
+  # fstab writes spaces as \040
+  printf '%b\n' "$share"
+  opts=$(tr ',' '\n' <<< "$opts" | grep -v -x -e noauto -e auto | paste -s -d, -)
+  echo "$opts"
+}
+
+function unmount_share () {
+  if mountpoint -q "$MOUNT_POINT" 2> /dev/null
+  then
+    timeout 30 umount "$MOUNT_POINT" 2> /dev/null || umount -l "$MOUNT_POINT" 2> /dev/null || true
+  fi
+}
+
+function sync_once () {
+  if [ "${REMOTE_SYNC:-}" != "logs" ] || [ -z "${REMOTE_ARCHIVE_SERVER:-}" ]
+  then
+    set_state off "Off. Set REMOTE_SYNC=logs and REMOTE_ARCHIVE_SERVER to turn it on." 0
+    return 0
+  fi
+  if [ "${ARCHIVE_SYSTEM:-none}" != "cifs" ]
+  then
+    set_state off "Only works with a CIFS (SMB) archive." 0
+    return 0
+  fi
+
+  local current pending
+  current=$(list_logs)
+  touch "$DONE_FILE" 2> /dev/null || true
+  # Forget logs that are gone from the Pi (archived at home).
+  comm -12 <(echo "$current" | grep -v '^$' || true) <(sort "$DONE_FILE") > "$DONE_FILE.new" || true
+  if cmp -s "$DONE_FILE.new" "$DONE_FILE"
+  then
+    rm -f "$DONE_FILE.new"
+  else
+    mv "$DONE_FILE.new" "$DONE_FILE" || true
+  fi
+  pending=$(comm -23 <(echo "$current" | grep -v '^$' || true) <(sort "$DONE_FILE" 2> /dev/null || true) | cut -f1)
+  local count=0
+  [ -z "$pending" ] || count=$(wc -l <<< "$pending")
+
+  local archive_state
+  archive_state=$(sed -n 's/.*"state": *"\([a-z_]*\)".*/\1/p' "$ARCHIVE_STATUS" 2> /dev/null || true)
+  case "$archive_state" in
+    preparing|archiving)
+      set_state home "Home archive running." "$count"
+      return 0
+      ;;
+  esac
+  if [ "$count" -eq 0 ]
+  then
+    set_state idle "All drive logs are uploaded." 0
+    return 0
+  fi
+  if [ -n "${ARCHIVE_SERVER:-}" ] && "$REACHABLE" "$ARCHIVE_SERVER"
+  then
+    set_state home "At home: the logs go with the next archive." "$count"
+    return 0
+  fi
+  if ! "$REACHABLE" "$REMOTE_ARCHIVE_SERVER"
+  then
+    set_state waiting "Archive server not reachable over the VPN." "$count"
+    return 0
+  fi
+
+  local mountinfo share opts
+  if ! mountinfo=$(share_and_options)
+  then
+    set_state error "No archive share in /etc/fstab. Run setup first." "$count"
+    return 0
+  fi
+  share=$(sed -n 1p <<< "$mountinfo")
+  opts=$(sed -n 2p <<< "$mountinfo")
+
+  set_state uploading "Uploading $count drive logs." "$count"
+  mkdir -p "$MOUNT_POINT"
+  unmount_share
+  if ! timeout 60 mount -t cifs "//$REMOTE_ARCHIVE_SERVER/$share" "$MOUNT_POINT" -o "$opts" > /tmp/remote-sync-mount.log 2>&1
+  then
+    log "Mounting the archive over the VPN failed: $(tail -1 /tmp/remote-sync-mount.log)"
+    set_state error "Couldn't mount the archive share over the VPN." "$count"
+    return 0
+  fi
+
+  local rc=0 bytes
+  bytes=$( (cd "$SRC" && echo "$pending" | xargs -d '\n' stat --format=%s 2> /dev/null || true) | awk '{ s += $1 } END { print s + 0 }')
+  mkdir -p "$MOUNT_POINT/GPSLogs" 2> /dev/null || true
+  echo "$pending" | rsync -t --no-perms --no-owner --no-group --timeout=60 \
+      --files-from=- "$SRC/" "$MOUNT_POINT/GPSLogs/" > /tmp/remote-sync-rsync.log 2>&1 || rc=$?
+  unmount_share
+
+  # 24: a file vanished, i.e. archiveloop moved it home meanwhile. Fine.
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 24 ]
+  then
+    log "Upload failed (rsync $rc): $(tail -1 /tmp/remote-sync-rsync.log)"
+    set_state error "Upload stopped (connection lost?). Retrying later." "$count"
+    return 0
+  fi
+
+  # Remember what's uploaded, keeping only logs still on the Pi.
+  local uploaded
+  uploaded=$(comm -12 <(echo "$current" | cut -f1 | sort) <(echo "$pending" | sort) || true)
+  {
+    comm -12 <(echo "$current" | grep -v '^$' || true) <(sort "$DONE_FILE" 2> /dev/null || true)
+    awk -F '\t' 'NR == FNR { up[$1] = 1; next } ($1 in up)' <(echo "$uploaded") <(echo "$current")
+  } | sort -u > "$DONE_FILE.new" && mv "$DONE_FILE.new" "$DONE_FILE"
+
+  log "Uploaded $count drive logs ($bytes bytes) over the VPN."
+  echo "{\"time\": $(date +%s), \"files\": $count, \"bytes\": $bytes}" > "$LAST_FILE.new" \
+    && mv "$LAST_FILE.new" "$LAST_FILE" || true
+  set_state idle "All drive logs are uploaded." 0
+}
+
+function locked_sync () {
+  exec 9> "$LOCK_FILE"
+  if ! flock -n 9
+  then
+    echo "remote-sync is already running"
+    return 0
+  fi
+  load_config
+  sync_once
+  flock -u 9
+}
+
+case "${1:-}" in
+  loop)
+    while true
+    do
+      ( locked_sync ) || log "Check failed with code $?"
+      interval=$( load_config > /dev/null 2>&1 || true; echo "${REMOTE_SYNC_INTERVAL:-300}" )
+      [[ "$interval" =~ ^[0-9]+$ ]] && [ "$interval" -ge 30 ] || interval=300
+      sleep "$interval"
+    done
+    ;;
+  once)
+    locked_sync
+    cat "$STATUS_FILE"
+    ;;
+  status)
+    cat "$STATUS_FILE" 2> /dev/null || echo '{"state": "unknown"}'
+    ;;
+  *)
+    echo "Usage: $0 loop|once|status" >&2
+    exit 2
+    ;;
+esac

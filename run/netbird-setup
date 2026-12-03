@@ -1,0 +1,169 @@
+#!/bin/bash -eu
+#
+# NetBird on TeslaUSB: lets the Pi reach the archive server from any network
+# (a phone hotspot, someone else's Wi-Fi), so remote-sync can upload drive
+# logs on the road.
+#
+# Usage (as root):
+#   netbird-setup install   install NetBird and its service (settings kept in /mutable)
+#   netbird-setup join      connect this Pi to your NetBird network with a setup key
+#   netbird-setup status    show the connection
+#
+# join asks for the setup key without echoing it and never puts it on the
+# command line, so it doesn't end up in shell history or the process list.
+# Self-hosted NetBird: set NETBIRD_MANAGEMENT_URL in the setup config.
+
+STATE_DIR=/mutable/var/lib/netbird
+LINK=/var/lib/netbird
+CONF=/root/teslausb_setup_variables.conf
+
+function say () {
+  echo "netbird-setup: $*"
+}
+
+WAS_RO=false
+
+# Make / writable, and remember to put it back only if it was read-only
+# (setup-teslausb calls this with / already writable and expects it to stay so).
+function rw () {
+  if findmnt -n -o OPTIONS / | tr ',' '\n' | grep -qx ro
+  then
+    WAS_RO=true
+    if [ -x /root/bin/remountfs_rw ]
+    then
+      /root/bin/remountfs_rw > /dev/null
+    else
+      mount -o remount,rw /
+    fi
+  fi
+}
+
+function ro () {
+  if [ "$WAS_RO" = true ]
+  then
+    sync
+    mount -o remount,ro / 2> /dev/null || true
+  fi
+}
+
+function setting () {
+  # Read one variable from the setup config without running the rest of it.
+  [ -e "$CONF" ] || return 0
+  # shellcheck disable=SC1090
+  ( source "$CONF" > /dev/null 2>&1 || true; eval "echo \"\${$1:-}\"" )
+}
+
+function keep_state_on_mutable () {
+  mkdir -p "$STATE_DIR"
+  chmod 700 "$STATE_DIR"
+  if [ -L "$LINK" ]
+  then
+    return 0
+  fi
+  if [ -d "$LINK" ]
+  then
+    cp -a "$LINK/." "$STATE_DIR/" 2> /dev/null || true
+    rm -rf "$LINK"
+  fi
+  mkdir -p "$(dirname "$LINK")"
+  ln -s "$STATE_DIR" "$LINK"
+}
+
+function install_from_apt () {
+  command -v gpg > /dev/null || apt-get -y install gnupg > /dev/null || return 1
+  local keyring=/usr/share/keyrings/netbird-archive-keyring.gpg
+  curl -fsSL https://pkgs.netbird.io/debian/public.key | gpg --dearmor --yes -o "$keyring" || return 1
+  echo "deb [signed-by=$keyring] https://pkgs.netbird.io/debian stable main" > /etc/apt/sources.list.d/netbird.list
+  apt-get update -o Dir::Etc::sourcelist=sources.list.d/netbird.list \
+    -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 > /dev/null || return 1
+  DEBIAN_FRONTEND=noninteractive apt-get -y install netbird
+}
+
+# Fallback: the release tarball from GitHub, checked against its checksums file.
+function install_from_github () {
+  local arch
+  case "$(uname -m)" in
+    aarch64) arch=arm64 ;;
+    armv6l|armv7l) arch=armv6 ;;
+    x86_64) arch=amd64 ;;
+    *) say "no NetBird build for $(uname -m)"; return 1 ;;
+  esac
+  local version
+  version=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/netbirdio/netbird/releases/latest)
+  version=${version##*/v}
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { say "couldn't find the latest NetBird version"; return 1; }
+  local base="https://github.com/netbirdio/netbird/releases/download/v$version"
+  local tarball="netbird_${version}_linux_${arch}.tar.gz"
+  local dir
+  dir=$(mktemp -d)
+  curl -fsSL -o "$dir/$tarball" "$base/$tarball" || return 1
+  curl -fsSL -o "$dir/checksums.txt" "$base/netbird_${version}_checksums.txt" || return 1
+  if ! (cd "$dir" && grep " $tarball\$" checksums.txt | sha256sum -c - > /dev/null)
+  then
+    say "checksum mismatch for $tarball"
+    rm -rf "$dir"
+    return 1
+  fi
+  tar -xzf "$dir/$tarball" -C "$dir" netbird
+  install -m 755 "$dir/netbird" /usr/bin/netbird
+  rm -rf "$dir"
+}
+
+function do_install () {
+  rw
+  trap ro EXIT
+  keep_state_on_mutable
+  if ! command -v netbird > /dev/null
+  then
+    say "installing NetBird"
+    install_from_apt || { say "apt install failed, trying the GitHub release"; install_from_github; }
+  fi
+  if ! systemctl cat netbird.service > /dev/null 2>&1
+  then
+    netbird service install
+  fi
+  systemctl enable netbird > /dev/null 2>&1 || true
+  systemctl restart netbird || netbird service start || true
+  say "installed: $(netbird version 2> /dev/null || echo unknown version)"
+  say "next: sudo /root/bin/netbird-setup join"
+}
+
+function do_join () {
+  command -v netbird > /dev/null || { say "run 'netbird-setup install' first"; exit 1; }
+  local key=""
+  if [ -t 0 ]
+  then
+    read -r -s -p "Paste the NetBird setup key (it won't show): " key
+    echo
+  else
+    read -r key || true
+  fi
+  key=$(tr -d '[:space:]' <<< "$key")
+  [ -n "$key" ] || { say "no key given"; exit 1; }
+
+  local keyfile
+  keyfile=$(umask 077; mktemp /dev/shm/nbkey.XXXXXX)
+  trap 'rm -f "$keyfile"' EXIT
+  printf '%s' "$key" > "$keyfile"
+  key=""
+
+  local args=(up --setup-key-file "$keyfile" --disable-dns --hostname "$(hostname)")
+  local url
+  url=$(setting NETBIRD_MANAGEMENT_URL)
+  if [ -n "$url" ]
+  then
+    args+=(--management-url "$url")
+  fi
+  netbird "${args[@]}"
+  netbird status || true
+}
+
+case "${1:-}" in
+  install) do_install ;;
+  join) do_join ;;
+  status) netbird status -d 2> /dev/null || netbird status ;;
+  *)
+    echo "Usage: $0 install|join|status" >&2
+    exit 2
+    ;;
+esac

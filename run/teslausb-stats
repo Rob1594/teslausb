@@ -35,6 +35,8 @@ SENSE_LAST_DRIVE = os.environ.get("TESLAUSB_SENSE_LAST_DRIVE", "/mutable/sense_l
 SENSE_RUN_PEAKS = os.environ.get("TESLAUSB_SENSE_RUN_PEAKS", "/mutable/sense_run_peaks.json")
 CABIN_ENV = os.environ.get("TESLAUSB_CABIN_ENV", "/mutable/cabin_env.json")
 DRIVE_MARKS = os.environ.get("TESLAUSB_DRIVE_MARKS", "/mutable/drive_marks.json")
+REMOTE_SYNC_STATUS = os.environ.get("TESLAUSB_REMOTE_SYNC_STATUS", "/tmp/remote_sync.json")
+REMOTE_SYNC_LAST = os.environ.get("TESLAUSB_REMOTE_SYNC_LAST", "/mutable/remote_sync_last.json")
 BACKINGFILES = os.environ.get("TESLAUSB_BACKINGFILES", "/backingfiles")
 CLIP_CACHE = "/tmp/teslausb-clipstats.json"
 CLIP_CACHE_SECONDS = 120
@@ -421,6 +423,25 @@ def sense_info(now=None):
     }
 
 
+def remote_sync_info(now=None):
+    """Drive-log upload over VPN (run/remote-sync), or None if it's not set up."""
+    now = now or time.time()
+    status = read_json(REMOTE_SYNC_STATUS)
+    last = read_json(REMOTE_SYNC_LAST)
+    if not isinstance(status, dict) or status.get("state") == "off":
+        return None
+    # remote-sync checks every few minutes; much older means it isn't running.
+    fresh = now - status.get("time", 0) < 1800
+    return {
+        "state": status.get("state") if fresh else "stopped",
+        "message": status.get("message") if fresh else "Not running.",
+        "pending": status.get("pending", 0),
+        "checked": status.get("time"),
+        "last_upload": last.get("time") if isinstance(last, dict) else None,
+        "last_files": last.get("files") if isinstance(last, dict) else None,
+    }
+
+
 def collect():
     return {
         "time": int(time.time()),
@@ -431,6 +452,7 @@ def collect():
         "clips": clip_stats(),
         "gps": gps_info(),
         "sense": sense_info(),
+        "remote_sync": remote_sync_info(),
     }
 
 
