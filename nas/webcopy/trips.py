@@ -21,7 +21,7 @@ import re
 import threading
 import time
 
-TRIPS_VERSION = 4
+TRIPS_VERSION = 5
 STEP = 1.0                 # seconds between route samples
 MPS_PER_MPH = 0.44704
 IDLE_MPH = 2.0             # below this counts as stopped (gps-logger's own)
@@ -339,6 +339,7 @@ STILL_MPH = 0.5
 LIFT_MPH = 3.0
 RUN_SECS = 30.0           # like gps-logger's RUN_MAX_SECS
 BRISK_0_30 = 5.0         # slower than this from a stop is just pulling away
+FIRM_STOP_SECS = 7.0      # a slower 60-0 is rolling up to a light (< ~0.4 g)
 QUARTER_M = 402.336
 ROLLOUT_M = 0.3048         # drag strips start the clock after the first foot
 TARGETS = (30, 60, 100)
@@ -455,7 +456,7 @@ def stops(rows, imu=None, from_mph=60):
             dist += (p[3] + q[3]) / 2.0 * MPS_PER_MPH * dt
             low = min(low, q[3])
             j += 1
-        if done is not None:
+        if done is not None and done - t_start <= FIRM_STOP_SECS:
             stop = {"t": round(t_start - rows[0][0], 1), "from_mph": from_mph,
                     "secs": round(done - t_start, 2), "feet": round(dist / 0.3048)}
             if imu:

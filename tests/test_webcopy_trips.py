@@ -306,3 +306,9 @@ def test_gps_dropouts_are_not_launches_or_stops():
         rows.append((t + i * 0.1, LAT0, LON0, mph, None, None))
     assert trips.launches(rows) == []
     assert trips.stops(rows) == []
+
+
+def test_coasting_to_a_light_is_not_a_stop():
+    rows = [(1000.0 + i * 0.1, LAT0, LON0, max(0.0, 65.0 - i * 0.04), None, None)
+            for i in range(1800)]          # 65 to 0 over ~16 s
+    assert trips.stops(rows) == []
