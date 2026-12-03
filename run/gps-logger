@@ -61,8 +61,11 @@ RUN_MAX_SECS = 30.0       # give up on a run after this long
 RUN_LIFT_MPH = 3.0        # run ends if speed drops this far below its peak
 MAX_RUNS_KEPT = 50
 
+# epoch is the GPS fix time; rx is the Pi's clock when the fix arrived. The
+# Sense HAT log is stamped with the Pi's clock, so rx is what lines the two
+# up (the Pi clock is only corrected from GPS when it's 30 s or more out).
 CSV_FIELDS = ["time_utc", "epoch", "lat", "lon", "mph", "course",
-              "alt_m", "sats", "hdop", "fix"]
+              "alt_m", "sats", "hdop", "fix", "rx"]
 
 
 # ---------------------------------------------------------------- NMEA
@@ -320,6 +323,7 @@ class DriveLog(object):
         self.stopped_since = None
         self.runs = []
         self.pending = collections.deque()
+        self.first = None          # first row of the open log
 
     @property
     def active(self):
@@ -372,6 +376,8 @@ class DriveLog(object):
     def _write(self, row):
         mph = float(row["mph"])
         epoch = float(row["epoch"])
+        if self.first is None:
+            self.first = row
         self.writer.writerow(row)
         if mph < DRIVE_IDLE_MPH:
             if self.stopped_since is None:
@@ -411,6 +417,7 @@ class DriveLog(object):
         self.stopped_since = None
         self.runs = []
         self.pending.clear()
+        self.first = None
 
 
 def finish_leftovers(log_dir):
@@ -437,6 +444,14 @@ def read_json(path, default):
             return json.load(f)
     except (IOError, OSError, ValueError):
         return default
+
+
+def median(values):
+    v = sorted(values)
+    if not v:
+        return 0.0
+    mid = len(v) // 2
+    return v[mid] if len(v) % 2 else (v[mid - 1] + v[mid]) / 2.0
 
 
 def record_run(run, drive_file):
@@ -583,6 +598,7 @@ def log_from(port, rate_hz, device):
     last_run = (read_json(RUNS_FILE, []) or [None])[-1]
     fix_state = {"fix": False, "sats": 0, "hdop": None, "mph": 0.0}
     sky = SkyView()
+    offsets = collections.deque(maxlen=50)    # rx - fix time, seconds
     try:
         last_good = time.time()
         while True:
@@ -608,7 +624,9 @@ def log_from(port, rate_hz, device):
                 if not clock_checked:
                     if maybe_set_clock(msg["epoch"]):
                         log("set system clock from GPS: %s" % iso_utc(msg["epoch"]))
+                        last_good = time.time()
                     clock_checked = True
+                offsets.append(last_good - msg["epoch"])
                 mph = round((msg["knots"] or 0.0) * MPH_PER_KNOT, 2)
                 fix_state["mph"] = mph
                 same = gga.get("time") == msg["time"]
@@ -621,6 +639,7 @@ def log_from(port, rate_hz, device):
                     "sats": gga.get("sats") if same else "",
                     "hdop": gga.get("hdop") if same else "",
                     "fix": gga.get("quality") if same else "",
+                    "rx": "%.3f" % last_good,
                 }
                 was_active = drive.active
                 drive.feed(row)
@@ -630,6 +649,7 @@ def log_from(port, rate_hz, device):
                     log("drive ended")
                 finished = runs.feed(msg["epoch"], mph)
                 if finished:
+                    finished["start_rx"] = round(finished["start"] + median(offsets), 3)
                     drive.add_run(finished)
                     record_run(finished, drive.path)
                     last_run = finished
@@ -647,6 +667,10 @@ def log_from(port, rate_hz, device):
                     "mph": fix_state["mph"], "rate_hz": rate_hz,
                     "logging": drive.active,
                     "drive": os.path.basename(drive.path) if drive.path else None,
+                    "drive_start": float(drive.first["epoch"]) if drive.first else None,
+                    "drive_start_rx": float(drive.first["rx"]) if drive.first and
+                    drive.first.get("rx") else None,
+                    "clock_offset": round(median(offsets), 3) if offsets else None,
                     "last_run": last_run,
                 })
                 last_status = now

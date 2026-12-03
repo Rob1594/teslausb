@@ -31,15 +31,30 @@
       </nav>
     </div>
 
+    <div class="maphead">
+      <div class="seg" id="colorby" role="group" aria-label="Colour the route by">
+        <button type="button" data-mode="g" aria-pressed="true">g-force</button>
+        <button type="button" data-mode="speed" aria-pressed="false">Speed</button>
+      </div>
+      <ol class="legend" id="legend" aria-label="Route colours"></ol>
+    </div>
     <div class="tripmap map" id="map"></div>
     <div class="speedgraph" id="speedwrap">
       <svg id="speed" preserveAspectRatio="none" aria-hidden="true"></svg>
+      <svg id="glane" class="glane" preserveAspectRatio="none" aria-hidden="true" hidden></svg>
       <p class="graphtip" id="speedtip" hidden></p>
       <div class="axis" id="speedaxis" aria-hidden="true"></div>
     </div>
 
     <div class="tripbody">
-      <dl class="stats" id="t-stats"></dl>
+      <div>
+        <dl class="stats" id="t-stats"></dl>
+        <section class="perf" id="perf" hidden>
+          <h3>Launches and stops</h3>
+          <ol id="perflist"></ol>
+          <p class="hint" id="perfnote"></p>
+        </section>
+      </div>
 
       <form class="logform" id="logform" autocomplete="off">
         <h3>Mileage log</h3>
@@ -97,6 +112,7 @@
       </button>
     </div>
     <dl class="totals" id="totals"></dl>
+    <dl class="bests" id="bests" hidden></dl>
     <div class="exports">
       <button type="button" class="text" id="x-month">Export month</button>
       <button type="button" class="text" id="x-year">Export year</button>

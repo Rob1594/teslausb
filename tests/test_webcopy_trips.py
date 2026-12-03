@@ -84,8 +84,6 @@ def test_scan_builds_trips_and_dedupes(tmp_path):
     # Pi at 1 Hz, a separate drive, and a driveway shuffle.
     write_log(str(src / "GPSLogs" / "drive-20260102-100000.csv"),
               drive(1767348000.0, 120, 45, idle_tail=300))
-    (src / "GPSLogs" / "drive-20260102-100000-runs.json").write_text(
-        json.dumps([{"start": 1767348001.0, "times": {"0-30": 3.1}, "peak_mph": 45}]))
     write_log(str(src / "Spare/GPSLogs" / "drive-20260102-100001.csv"),
               drive(1767348001.0, 118, 45, hz=1))
     write_log(str(src / "GPSLogs" / "drive-20260102-120000.csv"),
@@ -100,7 +98,7 @@ def test_scan_builds_trips_and_dedupes(tmp_path):
     first = found[1]
     assert abs(first["distance_m"] - 45 * trips.MPS_PER_MPH * 120) < 30
     assert first["duration"] < 131 and first["city"] == "South" and first["end_city"] == "North"
-    assert first["runs"][0]["times"] == {"0-30": 3.1}
+    assert "launches" not in first and "imu" not in first   # rolling start, no IMU log
     track = json.loads((out / "trips" / "gps-20260102-100000.json").read_text())
     assert len(track["t"]) == len(track["lat"]) and track["t"][0] == 0.0
     index = json.loads((out / "trips.json").read_text())
@@ -182,3 +180,129 @@ def test_indoor_drift_is_not_a_trip(tmp_path):
     assert idx.scan() == []
     cache = json.loads((out / ".work" / "trips-cache.json").read_text())
     assert cache["gps-20260102-100000"]["skip"] == "GPS drift, not a drive"
+
+
+G = 9.80665
+ACCEL = 20.0                       # mph per second, ~0.91 g
+
+
+def perf_drive(tmp_path, offset=0.8, with_imu=True, with_rx=True):
+    """Standstill, a hard launch to 120 mph, cruise, a hard stop. GPS at
+    10 Hz; IMU at 24 Hz stamped with a Pi clock `offset` s ahead of GPS."""
+    t0 = 1767348000.0
+    move = t0 + 3.05               # pulls away between two GPS fixes
+    top, cruise = 120.0, 10.0
+    t_top = move + top / ACCEL
+    t_brake = t_top + cruise
+    t_stopped = t_brake + top / ACCEL
+
+    def mph_at(t):
+        if t < move:
+            return 0.0
+        if t < t_top:
+            return (t - move) * ACCEL
+        if t < t_brake:
+            return top
+        return max(0.0, top - (t - t_brake) * ACCEL)
+
+    def g_at(t):
+        if move <= t < t_top:
+            return ACCEL * 0.44704 / G
+        if t_brake <= t < t_stopped:
+            return -ACCEL * 0.44704 / G
+        return 0.0
+    gps = ["time_utc,epoch,lat,lon,mph,course,alt_m,sats,hdop,fix" + (",rx" if with_rx else "")]
+    lat = LAT0
+    t = t0
+    while t < t_stopped + 20:
+        mph = mph_at(t)
+        lat += mph * 0.44704 * 0.1 / 111195.0
+        line = "x,%.2f,%.7f,%.7f,%.3f,0,10,9,0.9,1" % (t, lat, LON0, mph)
+        if with_rx:
+            line += ",%.3f" % (t + offset + 0.05)
+        gps.append(line)
+        t += 0.1
+    src = tmp_path / "src" / "GPSLogs"
+    src.mkdir(parents=True)
+    (src / "drive-20260102-100000.csv").write_text("\n".join(gps) + "\n")
+    if with_imu:
+        imu = ["epoch,ax,ay,az,gx,gy,gz,lon_g,lat_g,vert_g,mark"]
+        t = t0
+        while t < t_stopped + 20:
+            corner = 0.4 if t_top + 2 <= t < t_top + 4 else 0.0
+            imu.append("%.3f,0,0,1,0,0,0,%.3f,%.3f,0," % (t + offset, g_at(t), corner))
+            t += 1 / 24.0
+        (src / "drive-20260102-100000-imu.csv").write_text("\n".join(imu) + "\n")
+    idx = trips.TripIndex(str(tmp_path / "src"), ["GPSLogs"], str(tmp_path / "out"))
+    found = idx.scan()
+    assert len(found) == 1
+    return found[0], json.loads((tmp_path / "out" / "trips" / (found[0]["id"] + ".json")).read_text())
+
+
+def test_launch_timed_from_the_accelerometer(tmp_path):
+    trip, track = perf_drive(tmp_path)
+    assert trip["imu"] == "synced"
+    run = trip["launches"][0]
+    assert run["timing"] == "imu"
+    # 60 mph at 20 mph/s is 3.00 s after pulling away
+    assert run["times"]["0-60"] == pytest.approx(3.0, abs=0.06)
+    assert run["times"]["0-30"] == pytest.approx(1.5, abs=0.06)
+    assert run["times"]["0-100"] == pytest.approx(5.0, abs=0.06)
+    # the first foot takes sqrt(2 * 0.3048 / 8.94) = 0.26 s
+    assert run["rollout_0_60"] == pytest.approx(3.0 - 0.261, abs=0.07)
+    assert run["peak_g"] == pytest.approx(0.91, abs=0.02)
+
+
+def test_launch_without_imu_uses_last_standstill_fix(tmp_path):
+    trip, _ = perf_drive(tmp_path, with_imu=False)
+    run = trip["launches"][0]
+    assert run["timing"] == "gps"
+    # the clock starts at the last 0 mph fix, 0.05 s before pulling away
+    assert run["times"]["0-60"] == pytest.approx(3.05, abs=0.03)
+
+
+def test_quarter_mile_and_trap_speed(tmp_path):
+    # Constant 20 mph/s to 120 mph (6 s, 160.9 m), then 120 mph cruise:
+    # the remaining 241.4 m at 53.6 m/s take 4.50 s more.
+    trip, _ = perf_drive(tmp_path)
+    q = trip["launches"][0]["quarter"]
+    assert q["secs"] == pytest.approx(10.5, abs=0.08)
+    assert q["mph"] == pytest.approx(120, abs=0.5)
+
+
+def test_sixty_to_zero(tmp_path):
+    trip, _ = perf_drive(tmp_path)
+    stop = trip["stops"][0]
+    # 60 mph = 26.82 m/s at 8.94 m/s^2: 3.0 s and 40.2 m (132 ft)
+    assert stop["secs"] == pytest.approx(3.0, abs=0.08)
+    assert stop["feet"] == pytest.approx(132, abs=3)
+    assert stop["peak_g"] == pytest.approx(0.91, abs=0.02)
+
+
+def test_g_columns_and_moments(tmp_path):
+    trip, track = perf_drive(tmp_path)
+    assert trip["max_accel_g"] == pytest.approx(0.91, abs=0.02)
+    assert trip["max_brake_g"] == pytest.approx(0.91, abs=0.02)
+    assert trip["max_lat_g"] == pytest.approx(0.4, abs=0.02)
+    corner = trip["moments"]["corner"]
+    assert corner["side"] == "left" and corner["mph"] == 120
+    assert len(track["lg"]) == len(track["t"])
+    assert max(v for v in track["lg"] if v is not None) == pytest.approx(0.91, abs=0.02)
+    assert min(v for v in track["lg"] if v is not None) == pytest.approx(-0.91, abs=0.02)
+
+
+def test_imu_without_rx_is_marked_approximate(tmp_path):
+    trip, _ = perf_drive(tmp_path, offset=0.0, with_rx=False)
+    assert trip["imu"] == "approximate"
+
+
+def test_gps_dropouts_are_not_launches_or_stops():
+    """Speed falling to 0 for one fix and back is a glitch, not a 0.05 s
+    0-30 or a 4 ft stop from 60."""
+    rows = []
+    t = 1000.0
+    for i in range(300):
+        mph = 0.0 if i in (100, 101, 200) else 65.0
+        rows.append((t + i * 0.1, LAT0, LON0, mph, None, None))
+    assert trips.launches(rows) == []
+    assert trips.stops(rows) == []

@@ -259,3 +259,24 @@ def test_slow_drive_opens_once_it_gets_somewhere(gl):
     with open(os.path.join(str(gl._tmp / "GPSLogs"), name)) as f:
         rows = list(csv.DictReader(f))
     assert rows[0]["mph"] == "0.0" and len(rows) == i + 1
+
+
+def test_median(gl):
+    assert gl.median([]) == 0.0
+    assert gl.median([3, 1, 2]) == 2
+    assert gl.median([4, 1, 2, 3]) == 2.5
+
+
+def test_drive_log_keeps_rx_and_first_row(gl):
+    drive = gl.DriveLog(str(gl._tmp / "GPSLogs"))
+    start = 1796000000.0
+    for i, mph in enumerate([0.0, 12.0, 15.0]):
+        r = row(gl, start + i, mph)
+        r["rx"] = "%.3f" % (start + i + 0.8)
+        drive.feed(r)
+    assert drive.active and float(drive.first["rx"]) == pytest.approx(start + 0.8)
+    path = drive.path
+    drive.close()
+    with open(path[:-len(".part")]) as f:
+        rows = list(csv.DictReader(f))
+    assert "rx" in rows[0] and rows[0]["rx"] == "%.3f" % (start + 0.8)

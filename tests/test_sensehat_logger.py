@@ -357,3 +357,13 @@ def test_serve_backs_off_and_finds_the_hat_later(sh, monkeypatch):
         sh.serve(make_hat=make_hat, sleep=nap)
     # waited 30 s, then 60 s, between the three tries
     assert attempts == [1000.0, 1030.0, 1090.0]
+
+
+def test_run_peak_uses_the_pi_clock(sh):
+    """GPS run times are GPS time; g history is Pi time. start_rx bridges
+    them even when the Pi clock is seconds out."""
+    history = [(2000.0 + i * 0.05, 0.1) for i in range(400)]
+    history[100] = (history[100][0], 0.85)          # the launch, Pi time 2005.0
+    run = {"start": 1990.0, "start_rx": 2004.5, "times": {"0-60": 3.5}}
+    assert sh.run_peak(history, run) == 0.85
+    assert sh.run_peak(history, {"start": 1990.0, "times": {"0-60": 3.5}}) is None

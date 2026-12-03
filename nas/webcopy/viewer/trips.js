@@ -12,7 +12,7 @@
                 "August", "September", "October", "November", "December"];
 
   var $ = function (id) { return document.getElementById(id); };
-  var state = { trips: [], log: { trips: {}, places: [] }, writable: false,
+  var state = { trips: [], log: { trips: {}, places: [] }, writable: false, colorMode: "g",
                 month: null, current: null, track: null, map: null, layers: null };
 
   // ------------------------------------------------------------- helpers
@@ -136,7 +136,8 @@
         extra.push({ id: ev.id, source: "video", start: s.getTime(), end: e.getTime(),
           distance_m: ev.distance_m, max_speed: ev.max_speed, avg_speed: ev.avg_speed,
           city: ev.city, end_city: ev.end_city, start_pos: ev.start_pos,
-          end_pos: ev.end_pos, bbox: ev.bbox, track: ev.telemetry, videos: [ev.id] });
+          end_pos: ev.end_pos, bbox: ev.bbox, track: ev.telemetry, videos: [ev.id],
+          max_accel_g: ev.max_accel_g, max_brake_g: ev.max_brake_g, max_lat_g: ev.max_lat_g });
       });
       state.trips = gps.concat(extra).sort(function (a, b) { return b.start - a.start; });
       if (res[2]) state.log = normalizeLog(res[2]);
@@ -225,6 +226,7 @@
     stat(tot, "Trips", String(list.length));
     stat(tot, "Driving", minutesText(mins));
     $("x-month").disabled = !list.length;
+    renderBests(list);
 
     var days = $("days");
     days.textContent = "";
@@ -350,23 +352,91 @@
          mins < 60 ? "min" : "h");
     stat(dl, "Top speed", String(Math.round((t.max_speed || 0) * MPH)), "mph");
     stat(dl, "Average moving", String(Math.round((t.avg_speed || 0) * MPH)), "mph");
-    var best = bestRuns(t);
-    Object.keys(best).forEach(function (k) {
-      stat(dl, k + " mph", best[k].toFixed(2), "s");
-    });
+    if (typeof t.max_brake_g === "number") {
+      stat(dl, "Hardest braking", t.max_brake_g.toFixed(2), "g");
+      stat(dl, "Hardest cornering", (t.max_lat_g || 0).toFixed(2), "g");
+      stat(dl, "Strongest pull", (t.max_accel_g || 0).toFixed(2), "g");
+    }
+    var best = bestOf([t], function (r) { return r.times["0-60"]; }, "launches");
+    if (best) stat(dl, "Best 0-60", best.times["0-60"].toFixed(2), "s");
+    renderPerf(t);
     fillForm(t);
     drawTrip(t);
   }
 
-  function bestRuns(t) {
-    var best = {};
-    (t.runs || []).forEach(function (r) {
-      Object.keys(r.times || {}).forEach(function (k) {
-        var v = r.times[k];
-        if (typeof v === "number" && (best[k] == null || v < best[k])) best[k] = v;
+  // ------------------------------------------------------------- performance
+  /* The smallest value(fn) over trips' launches or stops, with its trip. */
+  function bestOf(trips, fn, kind) {
+    var best = null;
+    trips.forEach(function (t) {
+      (t[kind] || []).forEach(function (r) {
+        var v = fn(r);
+        if (typeof v === "number" && (!best || v < best.v)) best = { v: v, r: r, trip: t };
       });
     });
-    return best;
+    return best ? Object.assign({ trip: best.trip }, best.r) : null;
+  }
+
+  function launchText(r) {
+    var tm = r.times, main, rest = [];
+    if (tm["0-60"] != null) {
+      main = "0-60 in " + tm["0-60"].toFixed(2) + " s";
+      if (r.rollout_0_60 != null) rest.push(r.rollout_0_60.toFixed(2) + " s with 1-ft rollout");
+      rest.push("0-30 " + tm["0-30"].toFixed(2) + " s");
+    } else {
+      main = "0-30 in " + tm["0-30"].toFixed(2) + " s";
+      rest.push("eased off at " + Math.round(r.peak_mph) + " mph");
+    }
+    if (tm["0-100"] != null) rest.push("0-100 " + tm["0-100"].toFixed(2) + " s");
+    if (r.quarter) rest.push("quarter mile " + r.quarter.secs.toFixed(2) + " s at " +
+                             Math.round(r.quarter.mph) + " mph");
+    if (r.peak_g != null) rest.push("peak " + r.peak_g.toFixed(2) + " g");
+    return [main, rest.join(", ")];
+  }
+
+  function stopText(r) {
+    var rest = [r.secs.toFixed(2) + " s"];
+    if (r.peak_g != null) rest.push("peak " + r.peak_g.toFixed(2) + " g");
+    return [r.from_mph + "-0 in " + r.feet + " ft", rest.join(", ")];
+  }
+
+  function renderPerf(t) {
+    var list = $("perflist"), sec = $("perf");
+    list.textContent = "";
+    var items = (t.launches || []).map(function (r) { return { r: r, text: launchText(r) }; })
+      .concat((t.stops || []).map(function (r) { return { r: r, text: stopText(r) }; }));
+    sec.hidden = !items.length;
+    items.forEach(function (it) {
+      var li = el("li");
+      var b = el("button", "perfrow");
+      b.type = "button";
+      b.appendChild(el("span", "big", it.text[0]));
+      b.appendChild(el("span", "small", it.text[1] + ", " +
+        timeOf(new Date(t.start + it.r.t * 1000), false)));
+      b.addEventListener("click", function () { showAt(it.r.t, true); });
+      li.appendChild(b);
+      list.appendChild(li);
+    });
+    var imu = (t.launches || []).some(function (r) { return r.timing === "imu"; });
+    $("perfnote").textContent = !(t.launches || []).length ? "" : imu
+      ? "Launches are timed from the moment the accelerometer feels the car move."
+      : "Launches are timed from GPS speed alone (10 fixes a second), so they can read up to a tenth of a second slow.";
+  }
+
+  function renderBests(list) {
+    var dl = $("bests");
+    dl.textContent = "";
+    var l60 = bestOf(list, function (r) { return r.times["0-60"]; }, "launches");
+    var lq = bestOf(list, function (r) { return r.quarter && r.quarter.secs; }, "launches");
+    var s60 = bestOf(list, function (r) { return r.feet; }, "stops");
+    if (l60) stat(dl, "Best 0-60", l60.times["0-60"].toFixed(2), "s");
+    if (lq) stat(dl, "Best quarter mile", lq.quarter.secs.toFixed(2), "s");
+    if (s60) stat(dl, "Shortest 60-0", String(s60.feet), "ft");
+    dl.hidden = !dl.children.length;
+    Array.prototype.forEach.call(dl.children, function (d, i) {
+      var best = [l60, lq, s60].filter(Boolean)[i];
+      d.title = "On " + new Date(best.trip.start).toLocaleDateString([], { month: "short", day: "numeric" });
+    });
   }
 
   function fillForm(t) {
@@ -410,6 +480,9 @@
     var map = ensureMap();
     state.track = null;
     $("speed").textContent = "";
+    $("glane").textContent = "";
+    $("glane").setAttribute("hidden", "");
+    $("legend").textContent = "";
     $("speedaxis").textContent = "";
     if (map) {
       state.layers.clearLayers();
@@ -423,34 +496,146 @@
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (tr) {
         if (!tr || state.current !== t) return;
+        normalizeTrack(tr);
         state.track = tr;
         drawRoute(t, tr);
         drawSpeed(t, tr);
+        drawG(t, tr);
       })
       .catch(function () {});
   }
 
-  function drawRoute(t, tr) {
+  /* Pi GPS tracks carry lg (+ speeding up, - braking) and cg (+ left);
+     car telemetry carries gy (forward) and gx (+ right). */
+  function normalizeTrack(tr) {
+    if (!tr.lg && tr.gy) {
+      tr.lg = tr.gy;
+      tr.cg = (tr.gx || []).map(function (v) { return v == null ? null : -v; });
+    }
+    tr.hasG = !!(tr.lg && tr.lg.some(function (v) { return v != null; }));
+  }
+
+  var COLORS = { calm: "#8d99a8", glass: "#63c7e6", sodium: "#f3a83b", brake: "#e5534b" };
+  var SCALES = {
+    g: [["calm", "Under 0.15 g"], ["glass", "0.15-0.3 g"], ["sodium", "0.3-0.5 g"], ["brake", "0.5 g and up"]],
+    speed: [["calm", "Under 30 mph"], ["glass", "30-55"], ["sodium", "55-75"], ["brake", "75 and up"]]
+  };
+  function binOf(tr, i, mode) {
+    if (mode === "g") {
+      var a = tr.lg[i], c = tr.cg ? tr.cg[i] : null;
+      if (a == null && c == null) return 0;
+      var m = Math.sqrt((a || 0) * (a || 0) + (c || 0) * (c || 0));
+      return m < 0.15 ? 0 : m < 0.3 ? 1 : m < 0.5 ? 2 : 3;
+    }
+    var mph = (tr.spd[i] || 0) * MPH;
+    return mph < 30 ? 0 : mph < 55 ? 1 : mph < 75 ? 2 : 3;
+  }
+
+  function setColorMode(mode) {
+    state.colorMode = mode;
+    Array.prototype.forEach.call(document.querySelectorAll("#colorby button"), function (b) {
+      b.setAttribute("aria-pressed", String(b.dataset.mode === mode));
+    });
+    var t = state.current, tr = state.track;
+    if (t && tr) { state.layers.clearLayers(); drawRoute(t, tr, true); }
+  }
+
+  function drawRoute(t, tr, keepView) {
     var map = ensureMap();
     if (!map) return;
-    var segs = [], cur = [], lastT = -1;
+    var mode = state.colorMode === "g" && tr.hasG ? "g" : "speed";
+    $("colorby").hidden = !tr.hasG;
+    Array.prototype.forEach.call(document.querySelectorAll("#colorby button"), function (b) {
+      b.setAttribute("aria-pressed", String(b.dataset.mode === mode));
+    });
+    var legend = $("legend");
+    legend.textContent = "";
+    SCALES[mode].forEach(function (s) {
+      var li = el("li");
+      var sw = el("span", "sw");
+      sw.style.background = COLORS[s[0]];
+      li.appendChild(sw);
+      li.appendChild(document.createTextNode(s[1]));
+      legend.appendChild(li);
+    });
+    // Runs of points in the same colour band, split at gaps in the track.
+    var runs = [], cur = null, lastT = -1, all = [];
     for (var i = 0; i < tr.t.length; i++) {
       if (tr.lat[i] == null) continue;
-      if (lastT >= 0 && tr.t[i] - lastT > 5 && cur.length) { segs.push(cur); cur = []; }
-      cur.push([tr.lat[i], tr.lon[i]]);
+      var p = [tr.lat[i], tr.lon[i]], bin = binOf(tr, i, mode);
+      all.push(p);
+      var gap = lastT >= 0 && tr.t[i] - lastT > 5;
+      if (!cur || gap || bin !== cur.bin) {
+        var start = cur && !gap ? [cur.pts[cur.pts.length - 1], p] : [p];
+        cur = { bin: bin, pts: start };
+        runs.push(cur);
+      } else cur.pts.push(p);
       lastT = tr.t[i];
     }
-    if (cur.length) segs.push(cur);
-    if (!segs.length) return;
-    var route = L.polyline(segs, { color: "#63c7e6", weight: 4, opacity: .9 }).addTo(state.layers);
-    var first = segs[0][0], ls = segs[segs.length - 1], last = ls[ls.length - 1];
+    if (!all.length) return;
+    var order = SCALES[mode];
+    runs.sort(function (a, b) { return a.bin - b.bin; });   // strongest on top
+    runs.forEach(function (r) {
+      L.polyline(r.pts, { color: COLORS[order[r.bin][0]], weight: r.bin ? 5 : 4,
+        opacity: r.bin ? .95 : .75 }).addTo(state.layers);
+    });
+    var first = all[0], last = all[all.length - 1];
     L.circleMarker(first, { radius: 5, color: "#e9eef3", weight: 2, fillColor: "#1b222c",
       fillOpacity: 1 }).bindTooltip(endName(t, "start") || "Start").addTo(state.layers);
     L.circleMarker(last, { radius: 5, color: "#e9eef3", weight: 2, fillColor: "#e9eef3",
       fillOpacity: 1 }).bindTooltip(endName(t, "end") || "End").addTo(state.layers);
+    if (mode === "g" && t.moments) {
+      [["brake", "Hardest braking", COLORS.brake], ["corner", "Hardest cornering", COLORS.sodium],
+       ["accel", "Strongest pull", COLORS.glass]].forEach(function (m) {
+        var mo = t.moments[m[0]];
+        if (!mo || !mo.pos) return;
+        var text = m[1] + ": " + mo.g.toFixed(2) + " g" + (mo.side ? " " + mo.side : "") +
+          " at " + mo.mph + " mph";
+        L.circleMarker(mo.pos, { radius: 7, color: "#e9eef3", weight: 2, fillColor: m[2],
+          fillOpacity: 1 }).bindTooltip(text).on("click", function () { showAt(mo.t, false); })
+          .addTo(state.layers);
+      });
+    }
     state.layers.cursor = L.circleMarker(first, { radius: 6, color: "#1b222c", weight: 2,
       fillColor: "#f3a83b", fillOpacity: 1 });
-    map.fitBounds(route.getBounds(), { padding: [28, 28] });
+    if (!keepView) map.fitBounds(L.latLngBounds(all), { padding: [28, 28] });
+  }
+
+  function drawG(t, tr) {
+    var svg = $("glane");
+    svg.textContent = "";
+    // an <svg> has no .hidden property: use the attribute
+    if (tr.hasG) svg.removeAttribute("hidden"); else svg.setAttribute("hidden", "");
+    if (!tr.hasG) return;
+    var dur = tr.t[tr.t.length - 1] || 1, W = 1000, H = 44, mid = H / 2;
+    var peak = 0.25;
+    tr.lg.forEach(function (v) { if (v != null) peak = Math.max(peak, Math.abs(v)); });
+    (tr.cg || []).forEach(function (v) { if (v != null) peak = Math.max(peak, Math.abs(v)); });
+    peak = Math.ceil(peak * 4) / 4;
+    var k = (mid - 2) / peak;
+    svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+    svg.appendChild(svgEl("line", { x1: 0, x2: W, y1: mid, y2: mid, "class": "grid" }));
+    var step = Math.max(1, Math.floor(tr.t.length / 800));
+    var up = "", down = "", side = "";
+    for (var i = 0; i < tr.t.length; i += step) {
+      var x = (tr.t[i] / dur * W).toFixed(1), a = tr.lg[i];
+      if (a != null) {
+        up += " L" + x + " " + (mid - Math.max(0, a) * k).toFixed(1);
+        down += " L" + x + " " + (mid - Math.min(0, a) * k).toFixed(1);
+      }
+      var c = tr.cg ? tr.cg[i] : null;
+      if (c != null) side += (side ? " L" : "M") + x + " " + (mid - Math.abs(c) * k).toFixed(1);
+    }
+    if (up) {
+      svg.appendChild(svgEl("path", { d: "M0 " + mid + up + " L" + W + " " + mid + " Z", "class": "gup" }));
+      svg.appendChild(svgEl("path", { d: "M0 " + mid + down + " L" + W + " " + mid + " Z", "class": "gdown" }));
+    }
+    if (side) svg.appendChild(svgEl("path", { d: side, "class": "gside" }));
+    var axis = $("speedaxis");
+    if (axis.children.length === 3) {
+      axis.children[1].textContent += ", g-force to " + peak + " g";
+      axis.children[1].title = "Below the speed: speeding up (blue, up), braking (red, down), cornering (amber line)";
+    }
   }
 
   var SVGNS = "http://www.w3.org/2000/svg";
@@ -492,7 +677,7 @@
     close();
     var axis = $("speedaxis");
     axis.appendChild(el("span", null, timeOf(new Date(t.start), false)));
-    axis.appendChild(el("span", null, top + " mph scale"));
+    axis.appendChild(el("span", null, "Speed to " + top + " mph"));
     axis.appendChild(el("span", null, timeOf(new Date(t.start + dur * 1000), false)));
   }
 
@@ -507,19 +692,33 @@
   }
 
   function speedHover(e) {
-    var t = state.current, tr = state.track, tip = $("speedtip");
-    if (!t || !tr || !tr.t.length) { tip.hidden = true; return; }
+    var tr = state.track;
+    if (!state.current || !tr || !tr.t.length) { $("speedtip").hidden = true; return; }
     var r = $("speedwrap").getBoundingClientRect();
     var frac = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
-    var i = trackIndex(frac * tr.t[tr.t.length - 1]);
-    tip.textContent = Math.round(tr.spd[i] * MPH) + " mph at " +
-      timeOf(new Date(t.start + tr.t[i] * 1000), true);
-    tip.style.left = (frac * r.width) + "px";
+    showAt(frac * tr.t[tr.t.length - 1], false);
+  }
+
+  /* Point the graph tip and the map cursor at `sec` into the trip. */
+  function showAt(sec, pan) {
+    var t = state.current, tr = state.track, tip = $("speedtip");
+    if (!t || !tr || !tr.t.length) return;
+    var i = trackIndex(sec);
+    var parts = [Math.round(tr.spd[i] * MPH) + " mph"];
+    if (tr.hasG) {
+      var a = tr.lg[i], c = tr.cg ? tr.cg[i] : null;
+      if (a != null && Math.abs(a) >= 0.05) parts.push((a > 0 ? "pulling " : "braking ") + Math.abs(a).toFixed(2) + " g");
+      if (c != null && Math.abs(c) >= 0.05) parts.push("cornering " + Math.abs(c).toFixed(2) + " g " + (c > 0 ? "left" : "right"));
+    }
+    tip.textContent = parts.join(", ") + " at " + timeOf(new Date(t.start + tr.t[i] * 1000), true);
+    var w = $("speedwrap").getBoundingClientRect().width;
+    tip.style.left = (tr.t[i] / (tr.t[tr.t.length - 1] || 1) * w) + "px";
     tip.hidden = false;
-    var c = state.layers && state.layers.cursor;
-    if (c && tr.lat[i] != null) {
-      c.setLatLng([tr.lat[i], tr.lon[i]]);
-      if (!state.layers.hasLayer(c)) c.addTo(state.layers);
+    var cur = state.layers && state.layers.cursor;
+    if (cur && tr.lat[i] != null) {
+      cur.setLatLng([tr.lat[i], tr.lon[i]]);
+      if (!state.layers.hasLayer(cur)) cur.addTo(state.layers);
+      if (pan) state.map.panTo([tr.lat[i], tr.lon[i]]);
     }
   }
   function speedLeave() {
@@ -620,6 +819,9 @@
     }, function () {});
   });
 
+  Array.prototype.forEach.call(document.querySelectorAll("#colorby button"), function (b) {
+    b.addEventListener("click", function () { setColorMode(b.dataset.mode); });
+  });
   $("speedwrap").addEventListener("mousemove", speedHover);
   $("speedwrap").addEventListener("mouseleave", speedLeave);
   $("speedwrap").addEventListener("touchmove", function (e) {

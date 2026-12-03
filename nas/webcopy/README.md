@@ -48,6 +48,17 @@ TeslaUSB's `gps-logger` writes and archives to `GPSLogs/` (set
 so drives with encrypted or unarchived video are included. Drives with
 only Tesla telemetry (from the web copies) fill in where no GPS log exists.
 
+When the Pi has a Sense HAT, its g-force log (`drive-…-imu.csv`) is lined
+up with the GPS log: the GPS logger records the Pi's clock next to each fix
+(`rx`), and the builder fine-tunes the match by comparing the accelerometer
+with the change in GPS speed. The route can then be coloured by g-force,
+with the hardest braking, cornering and acceleration marked, and a g-force
+strip runs under the speed graph. From the 10 Hz GPS speed each trip also
+gets its launches (0-30, 0-60 with and without 1-ft rollout, 0-100, quarter
+mile and trap speed, timed from the moment the accelerometer feels the car
+move) and its 60-0 stops (time and distance), with the month's bests in the
+list.
+
 Each trip can be marked as business with a purpose and a note, and the end
 of a trip can be saved as a named place (a business place makes trips to or
 from it count as business automatically). "Export month" and "Export year"

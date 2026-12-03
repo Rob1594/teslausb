@@ -411,7 +411,7 @@ def run_peak(history, run):
     """Peak forward g during a GPS-timed run, from (epoch, lon_g) history."""
     if not run or not run.get("times"):
         return None
-    start = run.get("start")
+    start = run.get("start_rx", run.get("start"))   # Pi clock, like history
     if start is None:
         return None
     end = start + max(run["times"].values()) + 0.5
@@ -513,7 +513,8 @@ class Logger(object):
         self.session_gg = collections.deque(maxlen=GG_POINTS_KEPT * 4)
         self.lon_history = collections.deque(maxlen=24 * 60)   # ~60 s
         # rows from before a drive is recognised (e.g. the launch itself)
-        self.prebuffer = collections.deque(maxlen=24 * (DRIVE_START_SECS + 10))
+        # (the GPS logger can take up to a minute to confirm a slow start)
+        self.prebuffer = collections.deque(maxlen=24 * (max(DRIVE_START_SECS, 60) + 15))
         self.drive = None          # dict: path, handle, writer, start
         self.moving_since = None
         self.still_since = time.time()
@@ -716,8 +717,11 @@ class Logger(object):
         self.drive = {"path": path, "handle": handle, "writer": writer, "start": now}
         self.drive_peaks = Peaks()
         self.session_gg.clear()
-        # include the lead-up (the launch happens before we know it's a drive)
+        # include the lead-up (the launch happens before we know it's a drive),
+        # back to where the GPS log starts, in Pi time
         since = (self.moving_since or now) - 3.0
+        if gps_drive and self.gps.get("drive_start_rx"):
+            since = min(since, float(self.gps["drive_start_rx"]) - 1.0)
         for row in self.prebuffer:
             if row[0] >= since:
                 self.record(row)

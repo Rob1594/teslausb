@@ -21,7 +21,7 @@ import re
 import threading
 import time
 
-TRIPS_VERSION = 2
+TRIPS_VERSION = 4
 STEP = 1.0                 # seconds between route samples
 MPS_PER_MPH = 0.44704
 IDLE_MPH = 2.0             # below this counts as stopped (gps-logger's own)
@@ -52,7 +52,9 @@ def haversine(a_lat, a_lon, b_lat, b_lon):
 
 
 def read_log(path):
-    """[(epoch, lat, lon, mph, course)] for rows with a fix, in time order."""
+    """[(epoch, lat, lon, mph, course, rx)] for rows with a fix, in time
+    order. epoch is GPS time; rx is the Pi's clock when the fix arrived
+    (None in logs from before gps-logger wrote it)."""
     rows = []
     with open(path, newline="") as f:
         for row in csv.DictReader(f):
@@ -65,7 +67,8 @@ def read_log(path):
             if abs(lat) > 90 or abs(lon) > 180:
                 continue
             mph = _float(row.get("mph")) or 0.0
-            rows.append((epoch, lat, lon, max(0.0, mph), _float(row.get("course"))))
+            rows.append((epoch, lat, lon, max(0.0, mph), _float(row.get("course")),
+                         _float(row.get("rx"))))
     rows.sort(key=lambda r: r[0])
     return rows
 
@@ -82,6 +85,11 @@ def trim_idle(rows):
     first = 0
     while first < last and rows[first][3] < IDLE_MPH:
         first += 1
+    # keep a few seconds of standstill before pulling away: a launch is timed
+    # from it
+    moving = first
+    while first > 0 and rows[moving][0] - rows[first - 1][0] <= 3.0:
+        first -= 1
     end = last
     while end + 1 < len(rows) and rows[end + 1][0] - rows[last][0] <= 10.0:
         end += 1
@@ -96,7 +104,7 @@ def resample(rows, step=STEP):
         return cols
     t0 = rows[0][0]
     slot = None
-    for epoch, lat, lon, mph, course in rows:
+    for epoch, lat, lon, mph, course in (r[:5] for r in rows):
         s = int((epoch - t0) / step)
         if s == slot:
             for k in cols:
@@ -155,9 +163,318 @@ def summarize(rows, cols):
     }
 
 
+# ---------------------------------------------------------------- g-forces
+#
+# The Sense HAT logger writes drive-<same stamp>-imu.csv next to the GPS log:
+# ~24 rows a second, stamped with the Pi's clock, with lon_g (+ speeding up,
+# - braking) and lat_g (+ turning left) once it has learned how it's mounted.
+
+IMU_SMOOTH = 6             # samples (~0.25 s) averaged against bumps
+LAUNCH_G = 0.08            # forward g that marks the car starting to move
+
+
+def read_imu(path):
+    """[(pi_time, lon_g, lat_g)], or [] if there's no usable IMU log."""
+    out = []
+    try:
+        with open(path, newline="") as f:
+            for row in csv.DictReader(f):
+                t = _float(row.get("epoch"))
+                lon, lat = _float(row.get("lon_g")), _float(row.get("lat_g"))
+                if t is not None and lon is not None and lat is not None:
+                    out.append((t, lon, lat))
+    except (OSError, csv.Error):
+        return []
+    out.sort(key=lambda r: r[0])
+    return out
+
+
+def smooth_imu(imu, n=IMU_SMOOTH):
+    if len(imu) < n:
+        return list(imu)
+    out = []
+    lon_sum = sum(r[1] for r in imu[:n])
+    lat_sum = sum(r[2] for r in imu[:n])
+    for i in range(n - 1, len(imu)):
+        if i >= n:
+            lon_sum += imu[i][1] - imu[i - n][1]
+            lat_sum += imu[i][2] - imu[i - n][2]
+        mid = imu[i - n // 2][0]
+        out.append((mid, lon_sum / n, lat_sum / n))
+    return out
+
+
+def pi_offset(rows):
+    """Pi clock minus GPS time, from the rx column (median); None without."""
+    d = sorted(r[5] - r[0] for r in rows if len(r) > 5 and r[5] is not None)
+    return d[len(d) // 2] if d else None
+
+
+def imu_in_gps_time(imu, offset):
+    off = offset or 0.0
+    return [(t - off, lon, lat) for t, lon, lat in imu]
+
+
+def refine_shift(rows, imu, span=0.6, step=0.01):
+    """Seconds to subtract from IMU times so its forward g lines up with the
+    change in GPS speed. Corrects what the rx offset can't see: the delay
+    between a GPS fix and its arrival, and the receiver's own speed lag
+    (aligning to the speed signal makes launch timing consistent with it).
+    0 if the drive has too little braking or acceleration to tell."""
+    acc = []
+    for a, b in zip(rows, rows[1:]):
+        dt = b[0] - a[0]
+        if 0.05 <= dt <= 0.2 and max(a[3], b[3]) >= IDLE_MPH:
+            acc.append(((a[0] + b[0]) / 2.0, (b[3] - a[3]) * MPS_PER_MPH / 9.80665 / dt))
+    # smooth GPS accel over ~0.5 s
+    sm = []
+    for i in range(2, len(acc) - 2):
+        if acc[i + 2][0] - acc[i - 2][0] <= 0.6:
+            sm.append((acc[i][0], sum(v for _, v in acc[i - 2:i + 3]) / 5.0))
+    strong = [x for x in sm if abs(x[1]) >= 0.1]
+    if len(strong) < 30 or len(imu) < 100:
+        return 0.0
+    times = [r[0] for r in imu]
+
+    def imu_at(t):
+        lo, hi = 0, len(times) - 1
+        if t <= times[0] or t >= times[-1]:
+            return None
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if times[mid] <= t:
+                lo = mid
+            else:
+                hi = mid
+        if times[hi] - times[lo] > 0.2:
+            return None
+        f = (t - times[lo]) / (times[hi] - times[lo])
+        return imu[lo][1] + f * (imu[hi][1] - imu[lo][1])
+    best, best_c = 0.0, -1.0
+    k = -int(round(span / step))
+    while k <= int(round(span / step)):
+        shift = k * step
+        pairs = [(v, imu_at(t + shift)) for t, v in strong]
+        pairs = [(x, y) for x, y in pairs if y is not None]
+        if len(pairs) >= 30:
+            n = float(len(pairs))
+            mx = sum(x for x, _ in pairs) / n
+            my = sum(y for _, y in pairs) / n
+            sxy = sum((x - mx) * (y - my) for x, y in pairs)
+            sxx = sum((x - mx) ** 2 for x, _ in pairs)
+            syy = sum((y - my) ** 2 for _, y in pairs)
+            c = sxy / math.sqrt(sxx * syy) if sxx > 0 and syy > 0 else -1.0
+            if c > best_c:
+                best, best_c = shift, c
+        k += 1
+    return best if best_c >= 0.6 else 0.0
+
+
+def add_g_columns(cols, t0, imu, step=STEP):
+    """Per route sample, the strongest forward/back (lg) and sideways (cg)
+    g in that second. imu is smoothed and in GPS time."""
+    lg, cg = {}, {}
+    for t, lon, lat in imu:
+        slot = int(math.floor((t - t0) / step))
+        if slot < 0:
+            continue
+        if abs(lon) > abs(lg.get(slot, 0.0)):
+            lg[slot] = lon
+        if abs(lat) > abs(cg.get(slot, 0.0)):
+            cg[slot] = lat
+    cols["lg"] = []
+    cols["cg"] = []
+    for t in cols["t"]:
+        slot = int(round(t / step))
+        cols["lg"].append(round(lg[slot], 3) if slot in lg else None)
+        cols["cg"].append(round(cg[slot], 3) if slot in cg else None)
+
+
+def _nearest(rows, t):
+    lo, hi = 0, len(rows) - 1
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if rows[mid][0] < t:
+            lo = mid + 1
+        else:
+            hi = mid
+    if lo > 0 and abs(rows[lo - 1][0] - t) < abs(rows[lo][0] - t):
+        lo -= 1
+    return rows[lo]
+
+
+def g_moments(rows, imu):
+    """Peak g figures and where they happened (imu smoothed, GPS time)."""
+    t0, t1 = rows[0][0], rows[-1][0]
+    inside = [r for r in imu if t0 <= r[0] <= t1]
+    if len(inside) < 50:
+        return None
+
+    def moment(r, value):
+        g = _nearest(rows, r[0])
+        return {"t": round(r[0] - t0, 1), "g": round(value, 2),
+                "pos": [round(g[1], 5), round(g[2], 5)], "mph": round(g[3])}
+    accel = max(inside, key=lambda r: r[1])
+    brake = min(inside, key=lambda r: r[1])
+    corner = max(inside, key=lambda r: abs(r[2]))
+    return {
+        "max_accel_g": round(max(0.0, accel[1]), 2),
+        "max_brake_g": round(max(0.0, -brake[1]), 2),
+        "max_lat_g": round(abs(corner[2]), 2),
+        "moments": {"accel": moment(accel, accel[1]),
+                    "brake": moment(brake, -brake[1]),
+                    "corner": dict(moment(corner, abs(corner[2])),
+                                   side="left" if corner[2] > 0 else "right")},
+    }
+
+
+# ---------------------------------------------------------------- performance
+#
+# From the 10 Hz GPS speed: 0-30/60/100 mph, the quarter mile, and 60-0 stops.
+# With an IMU log the launch is timed from the moment the car starts moving
+# (the accelerometer sees it within ~40 ms) rather than from the last GPS
+# fix at a standstill, which can be up to a tenth of a second early.
+
+STILL_MPH = 0.5
+LIFT_MPH = 3.0
+RUN_SECS = 30.0           # like gps-logger's RUN_MAX_SECS
+BRISK_0_30 = 5.0         # slower than this from a stop is just pulling away
+QUARTER_M = 402.336
+ROLLOUT_M = 0.3048         # drag strips start the clock after the first foot
+TARGETS = (30, 60, 100)
+# No road car changes speed faster than this; a bigger jump between two fixes
+# is a GPS glitch (a dropout to 0 mph and back), and the run is thrown out.
+MAX_STEP_G = 1.6
+
+
+def _step_g(a, b):
+    dt = b[0] - a[0]
+    return abs(b[3] - a[3]) * MPS_PER_MPH / 9.80665 / dt if dt > 0 else 0.0
+
+
+def _cross(a, b, target):
+    """Time at which speed crosses target between rows a and b."""
+    if b[3] == a[3]:
+        return b[0]
+    return a[0] + (target - a[3]) / (b[3] - a[3]) * (b[0] - a[0])
+
+
+def _launch_start(rows, i_still, raw):
+    """GPS-time start of a launch: where the unsmoothed IMU first pulls
+    forward for good near the last standstill fix, or that fix itself."""
+    t_still = rows[i_still][0]
+    if raw:
+        window = [r for r in raw if t_still - 1.5 <= r[0] <= t_still + 2.0]
+        for k in range(1, len(window) - 4):
+            if all(window[k + j][1] >= LAUNCH_G for j in range(5)):
+                # halfway between the last sample before the pull and the first in it
+                return (window[k - 1][0] + window[k][0]) / 2.0, "imu"
+    return t_still, "gps"
+
+
+def launches(rows, imu=None, raw=None):
+    out = []
+    i = 0
+    n = len(rows)
+    while i < n - 1:
+        if rows[i][3] >= STILL_MPH or rows[i + 1][3] < STILL_MPH:
+            i += 1
+            continue
+        # rows[i] is the last standstill fix before moving off
+        t0, timing = _launch_start(rows, i, raw)
+        times, peak, dist = {}, 0.0, 0.0
+        quarter = rollout = None
+        glitch = False
+        j = i + 1
+        while j < n:
+            a, b = rows[j - 1], rows[j]
+            dt = b[0] - a[0]
+            if dt <= 0 or dt > 1.0:
+                break
+            if _step_g(a, b) > MAX_STEP_G:
+                glitch = True
+                break
+            step = (a[3] + b[3]) / 2.0 * MPS_PER_MPH * dt
+            if rollout is None and dist + step >= ROLLOUT_M:
+                rollout = a[0] + (ROLLOUT_M - dist) / step * dt if step else b[0]
+            if quarter is None and dist + step >= QUARTER_M:
+                at = a[0] + (QUARTER_M - dist) / step * dt if step else b[0]
+                quarter = {"secs": round(at - t0, 2), "mph": round(b[3], 1)}
+            dist += step
+            for target in TARGETS:
+                key = "0-%d" % target
+                if key not in times and a[3] < target <= b[3]:
+                    times[key] = round(_cross(a, b, target) - t0, 2)
+            peak = max(peak, b[3])
+            if b[3] < peak - LIFT_MPH or b[0] - t0 > RUN_SECS:
+                break
+            j += 1
+        if "0-30" in times and times["0-30"] <= BRISK_0_30 and not glitch:
+            run = {"t": round(t0 - rows[0][0], 1), "times": times,
+                   "peak_mph": round(peak, 1), "timing": timing}
+            if "0-60" in times and rollout is not None:
+                run["rollout_0_60"] = round(times["0-60"] - (rollout - t0), 2)
+            if quarter:
+                run["quarter"] = quarter
+            if imu:
+                pull = [r[1] for r in imu if t0 <= r[0] <= t0 + times.get("0-60", times["0-30"])]
+                if pull:
+                    run["peak_g"] = round(max(pull), 2)
+            out.append(run)
+        i = max(j, i + 1)
+    return out
+
+
+def stops(rows, imu=None, from_mph=60):
+    """Stops from at least from_mph to a standstill without easing off the
+    brake: time and distance from crossing from_mph."""
+    out = []
+    n = len(rows)
+    i = 1
+    while i < n:
+        a, b = rows[i - 1], rows[i]
+        if not (a[3] >= from_mph > b[3]) or _step_g(a, b) > MAX_STEP_G:
+            i += 1
+            continue
+        t_start = _cross(a, b, from_mph)
+        dist = (from_mph + b[3]) / 2.0 * MPS_PER_MPH * (b[0] - t_start)
+        low = b[3]
+        j = i + 1
+        done = None
+        while j < n:
+            p, q = rows[j - 1], rows[j]
+            dt = q[0] - p[0]
+            if dt <= 0 or dt > 1.0 or q[3] > low + 1.0 or q[0] - t_start > 20.0 \
+                    or _step_g(p, q) > MAX_STEP_G:
+                break
+            if q[3] < STILL_MPH:
+                t_end = _cross(p, q, STILL_MPH) if p[3] > STILL_MPH else q[0]
+                dist += (p[3] + STILL_MPH) / 2.0 * MPS_PER_MPH * (t_end - p[0])
+                done = t_end
+                break
+            dist += (p[3] + q[3]) / 2.0 * MPS_PER_MPH * dt
+            low = min(low, q[3])
+            j += 1
+        if done is not None:
+            stop = {"t": round(t_start - rows[0][0], 1), "from_mph": from_mph,
+                    "secs": round(done - t_start, 2), "feet": round(dist / 0.3048)}
+            if imu:
+                pull = [r[1] for r in imu if t_start <= r[0] <= done]
+                if pull:
+                    stop["peak_g"] = round(-min(pull), 2)
+            out.append(stop)
+        i = max(j, i + 1)
+    return out
+
+
 def _signature(path):
     st = os.stat(path)
-    return "%d:%d:%d" % (st.st_size, int(st.st_mtime), TRIPS_VERSION)
+    sig = "%d:%d:%d" % (st.st_size, int(st.st_mtime), TRIPS_VERSION)
+    imu = path[:-len(".csv")] + "-imu.csv"
+    if os.path.exists(imu):
+        st = os.stat(imu)
+        sig += ":imu%d:%d" % (st.st_size, int(st.st_mtime))
+    return sig
 
 
 def _load_json(path, default):
@@ -232,11 +549,32 @@ class TripIndex(object):
         if info["distance_m"] < MIN_TRIP_M:
             info["skip"] = "too short"
             return info
-        runs = _load_json(path[:-len(".csv")] + "-runs.json", [])
-        if isinstance(runs, list) and runs:
-            info["runs"] = [{"start": r.get("start"), "times": r.get("times", {}),
-                             "peak_mph": r.get("peak_mph")}
-                            for r in runs if isinstance(r, dict)]
+        imu = read_imu(path[:-len(".csv")] + "-imu.csv")
+        g = raw = None
+        if imu:
+            offset = pi_offset(rows)
+            raw = imu_in_gps_time(imu, offset)
+            g = smooth_imu(raw)
+            shift = refine_shift(rows, g)
+            if shift:
+                raw = [(t - shift, lon, lat) for t, lon, lat in raw]
+                g = [(t - shift, lon, lat) for t, lon, lat in g]
+            moments = g_moments(rows, g)
+            if moments:
+                add_g_columns(cols, rows[0][0], g)
+                info.update(moments)
+                info["imu"] = "synced" if offset is not None else "approximate"
+                info["imu_shift"] = round(shift, 2)
+            else:
+                g = raw = None
+        found = launches(rows, g, raw)
+        if found:
+            # the quickest few: every green light is a "launch" too
+            found.sort(key=lambda r: r["times"].get("0-60", 99) + r["times"]["0-30"] / 100.0)
+            info["launches"] = found[:5]
+        braking = stops(rows, g)
+        if braking:
+            info["stops"] = sorted(braking, key=lambda r: r["feet"])[:5]
         if self.geocoder:
             info["city"] = self.geocoder.place(*info["start_pos"])
             info["end_city"] = self.geocoder.place(*info["end_pos"])
