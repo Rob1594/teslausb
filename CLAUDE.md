@@ -72,7 +72,9 @@ and the Archiveloop log shows no errors.
 ## Test Pi
 
 `teslausb-test` (Pi 4, on the desk) is the sandbox: deploy here first. It has
-`GPS_LOGGER=true`, `GPS_DEVICE=usb`, `SENSE_HAT=true` and a Sense HAT fitted.
+the Adafruit GPS HAT on the UART (`GPS_LOGGER=true`, external antenna) and
+`SENSE_HAT=false`. The car Pi (`teslausb-pi4`) has the Adafruit USB GPS
+(`GPS_DEVICE=usb`) and the Sense HAT (`SENSE_HAT=true`); ask before changing it.
 Keep the Sense HAT's I2C bus at the default 100 kHz (400 kHz glitches).
 
 ## Car / Tesla specifics
