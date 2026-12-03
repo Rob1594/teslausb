@@ -280,3 +280,15 @@ def test_drive_log_keeps_rx_and_first_row(gl):
     with open(path[:-len(".part")]) as f:
         rows = list(csv.DictReader(f))
     assert "rx" in rows[0] and rows[0]["rx"] == "%.3f" % (start + 0.8)
+
+
+def test_position_jump_without_speed_opens_no_drive(gl):
+    """Indoors with a poor fix the position can jump ~700 m while the speed
+    reads under 5 mph: not a drive."""
+    drive = gl.DriveLog(str(gl._tmp / "GPSLogs"))
+    start = 1796000000.0
+    for i in range(6000):                      # ten minutes at 10 Hz
+        mph = 5.2 if i % 50 == 0 else 0.4
+        lat = 40.0 + (0.0066 if 3000 <= i < 3100 else 0.0)   # a 730 m jump
+        drive.feed(row(gl, start + i * 0.1, mph, lat))
+    assert not drive.active

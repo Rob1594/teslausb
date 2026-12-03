@@ -346,7 +346,18 @@ class DriveLog(object):
                                float(last["lat"]), float(last["lon"]))
         except (TypeError, ValueError):
             return False
-        return moved >= DRIVE_CONFIRM_M
+        # A bad fix indoors can jump hundreds of metres while the speed
+        # reads near zero, so the speeds must add up to the distance too.
+        travelled = 0.0
+        prev = None
+        for r in self.pending:
+            t = float(r["epoch"])
+            if prev is not None and r is not first and float(prev["epoch"]) >= float(first["epoch"]):
+                dt = t - float(prev["epoch"])
+                if 0 < dt <= 2.0:
+                    travelled += float(r["mph"]) * 0.44704 * dt
+            prev = r
+        return moved >= DRIVE_CONFIRM_M and travelled >= 0.8 * DRIVE_CONFIRM_M
 
     def feed(self, row):
         mph = float(row["mph"])
