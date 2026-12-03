@@ -21,11 +21,16 @@ import re
 import threading
 import time
 
-TRIPS_VERSION = 1
+TRIPS_VERSION = 2
 STEP = 1.0                 # seconds between route samples
 MPS_PER_MPH = 0.44704
 IDLE_MPH = 2.0             # below this counts as stopped (gps-logger's own)
 MIN_TRIP_M = 160.0         # shorter "trips" are GPS wander in a driveway
+# A Pi left indoors logs "drives" from drift: a few mph, never far from where
+# it sits. A real drive goes faster than this for a while and gets somewhere.
+DRIVE_MPH = 10.0
+MIN_DRIVE_SECS = 20.0
+MIN_EXTENT_M = 300.0
 MAX_JUMP_MPS = 80.0        # faster than this between fixes is a GPS jump
 LOG_RE = re.compile(r"^drive-(\d{8})-(\d{6})\.csv$")
 
@@ -120,6 +125,19 @@ def measure(rows):
     return dist
 
 
+def drift_only(rows):
+    """True if the log never really moved: under DRIVE_MPH for all but a few
+    seconds, or never more than MIN_EXTENT_M across."""
+    fast = 0.0
+    for a, b in zip(rows, rows[1:]):
+        if b[3] >= DRIVE_MPH:
+            fast += min(b[0] - a[0], 1.0)
+    lats = [r[1] for r in rows]
+    lons = [r[2] for r in rows]
+    extent = haversine(min(lats), min(lons), max(lats), max(lons))
+    return fast < MIN_DRIVE_SECS or extent < MIN_EXTENT_M
+
+
 def summarize(rows, cols):
     moving = [r[3] for r in rows if r[3] >= IDLE_MPH]
     lats = cols["lat"]
@@ -204,6 +222,9 @@ class TripIndex(object):
                 "log": os.path.relpath(path, self.source)}
         if len(rows) < 2:
             info["skip"] = "no movement"
+            return info
+        if drift_only(rows):
+            info["skip"] = "GPS drift, not a drive"
             return info
         cols = resample(rows)
         info.update(summarize(rows, cols))

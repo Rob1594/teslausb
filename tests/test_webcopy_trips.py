@@ -1,5 +1,6 @@
 import http.client
 import json
+import math
 import os
 import sys
 
@@ -161,3 +162,23 @@ def test_api_needs_json_and_header(tmp_path):
         assert status == 200 and "gps-1" in data["trips"]
     finally:
         server.shutdown()
+
+
+def test_indoor_drift_is_not_a_trip(tmp_path):
+    """A Pi on a desk: speed readings around 5 mph, wandering ~100 m over
+    half an hour. It adds up to real-looking distance but isn't a drive."""
+    import random
+    rnd = random.Random(7)
+    rows, lat, lon = [], LAT0, LON0
+    for i in range(18000):
+        mph = 2.0 + 3.5 * abs(math.sin(i / 37.0)) + rnd.random()
+        lat = LAT0 + 0.0004 * math.sin(i / 900.0) + rnd.uniform(-2e-6, 2e-6)
+        lon = LON0 + 0.0005 * math.cos(i / 1300.0)
+        rows.append((1767348000.0 + i * 0.1, lat, lon, mph))
+    src, out = tmp_path / "src", tmp_path / "out"
+    (src / "GPSLogs").mkdir(parents=True)
+    write_log(str(src / "GPSLogs" / "drive-20260102-100000.csv"), rows)
+    idx = trips.TripIndex(str(src), ["GPSLogs"], str(out))
+    assert idx.scan() == []
+    cache = json.loads((out / ".work" / "trips-cache.json").read_text())
+    assert cache["gps-20260102-100000"]["skip"] == "GPS drift, not a drive"
