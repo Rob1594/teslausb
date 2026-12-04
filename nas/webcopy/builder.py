@@ -58,6 +58,7 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import trips as trips_mod  # noqa: E402
 import sense as sense_mod  # noqa: E402
+import clips as clips_mod  # noqa: E402
 
 BUILD_VERSION = 1
 TELEMETRY_VERSION = 2   # telemetry + preview clip; bump to redo them
@@ -974,7 +975,7 @@ def main():
             data = os.path.join(OUTPUT, ".data")
         try:
             trips_mod.serve(trips_mod.MileageStore(os.path.join(data, "mileage.json")),
-                            port, log)
+                            port, log, clips=clips_mod.ClipMaker(SOURCE, OUTPUT, log))
         except OSError as e:
             log("mileage API not started: %s" % e)
     log("web copies: %s -> %s, tile %dx%d, crf %d" % (

@@ -87,8 +87,64 @@
     </div>
     <div class="camrow">
       <div class="cams" id="cams" role="group" aria-label="Camera"></div>
+      <button type="button" id="share-open" class="text share-btn" aria-expanded="false"
+              aria-controls="share">Share clip</button>
       <button type="button" id="fullscreen" class="text" hidden>Full screen</button>
     </div>
+    <section class="share" id="share" hidden aria-labelledby="share-title">
+      <div class="share-head">
+        <h3 id="share-title">Share a clip</h3>
+        <p class="hint">Up to a minute. The NAS cuts it from the original footage.</p>
+        <button type="button" class="text small" id="share-close">Close</button>
+      </div>
+      <div class="share-grid">
+        <div class="share-end" data-end="start">
+          <span class="lbl">Starts</span>
+          <b id="share-start">–</b>
+          <div class="nudge" role="group" aria-label="Move the start">
+            <button type="button" class="text small" data-adj="-5">−5 s</button>
+            <button type="button" class="text small" data-adj="-1">−1</button>
+            <button type="button" class="text small" data-adj="1">+1</button>
+            <button type="button" class="text small" data-adj="5">+5 s</button>
+            <button type="button" class="text small" data-here>Now</button>
+          </div>
+        </div>
+        <div class="share-end" data-end="end">
+          <span class="lbl">Ends</span>
+          <b id="share-end">–</b>
+          <div class="nudge" role="group" aria-label="Move the end">
+            <button type="button" class="text small" data-adj="-5">−5 s</button>
+            <button type="button" class="text small" data-adj="-1">−1</button>
+            <button type="button" class="text small" data-adj="1">+1</button>
+            <button type="button" class="text small" data-adj="5">+5 s</button>
+            <button type="button" class="text small" data-here>Now</button>
+          </div>
+        </div>
+        <div class="share-len"><span class="lbl">Length</span><b id="share-len">–</b>
+          <button type="button" class="text small" id="share-preview">Play it</button></div>
+      </div>
+      <div class="share-opts">
+        <div class="cluster" id="share-view" role="group" aria-label="Cameras">
+          <button type="button" data-view="front" aria-pressed="true">Front</button>
+          <button type="button" data-view="grid" aria-pressed="false">All six</button>
+          <button type="button" data-view="pip" aria-pressed="false">Front + rear</button>
+          <button type="button" data-view="" aria-pressed="false" id="share-cam" hidden></button>
+        </div>
+        <label class="check"><input type="checkbox" id="share-overlay" checked>
+          Speed, time and g-force on the video</label>
+      </div>
+      <div class="share-go">
+        <button type="button" class="go" id="share-make">Make clip</button>
+        <div class="bar" id="share-bar" hidden><i id="share-bar-fill"></i></div>
+        <p class="msg" id="share-msg" role="status"></p>
+        <button type="button" class="go" id="share-send" hidden>Share…</button>
+        <a class="text" id="share-download" hidden download>Download</a>
+      </div>
+      <details class="share-list" id="share-list">
+        <summary>Clips you've made</summary>
+        <ul id="share-items"></ul>
+      </details>
+    </section>
     <section class="sensors" id="sensors" hidden aria-labelledby="sense-title">
       <div class="sensors-head">
         <h3 id="sense-title">Sense HAT</h3>

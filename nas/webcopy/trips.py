@@ -764,8 +764,10 @@ class MileageStore(object):
             return data
 
 
-def make_handler(store):
-    """http.server handler for /api/mileage (GET) and its POST actions.
+def make_handler(store, clips=None):
+    """http.server handler for /api/mileage (GET) and its POST actions, and
+    (with clips, a clips.ClipMaker) the share-clip API: GET /api/clips,
+    GET /api/clip/<job>, POST /api/clip.
     Writes need JSON and the X-Requested-With header the viewer sends, so a
     page on another site can't change the log through a visitor's browser."""
     from http.server import BaseHTTPRequestHandler
@@ -788,12 +790,23 @@ def make_handler(store):
             self.wfile.write(body)
 
         def do_GET(self):
-            if self.path.split("?")[0] != "/api/mileage":
+            path = self.path.split("?")[0]
+            if clips is not None and path == "/api/clips":
+                return self._send(200, clips.listing())
+            if clips is not None and path.startswith("/api/clip/"):
+                try:
+                    return self._send(200, clips.status(path[len("/api/clip/"):]))
+                except ValueError as e:
+                    return self._send(404, {"error": str(e)})
+            if path != "/api/mileage":
                 return self._send(404, {"error": "not found"})
             self._send(200, store.read())
 
         def do_POST(self):
-            action = actions.get(self.path.split("?")[0])
+            path = self.path.split("?")[0]
+            action = actions.get(path)
+            if clips is not None and path == "/api/clip":
+                action = clips.request
             if not action:
                 return self._send(404, {"error": "not found"})
             if self.headers.get("X-Requested-With") != "teslacam-web" or \
@@ -812,7 +825,9 @@ def make_handler(store):
                 self._send(200, action(body))
             except Invalid as e:
                 self._send(400, {"error": str(e)})
-            except (ValueError, UnicodeDecodeError):
+            except ValueError as e:
+                if type(e).__name__ == "Invalid":     # clips.Invalid
+                    return self._send(400, {"error": str(e)})
                 self._send(400, {"error": "bad JSON"})
             except OSError:
                 self._send(500, {"error": "couldn't save"})
@@ -823,10 +838,10 @@ def make_handler(store):
     return Handler
 
 
-def serve(store, port, log=None):
+def serve(store, port, log=None, clips=None):
     """Run the API in a background thread."""
     from http.server import ThreadingHTTPServer
-    server = ThreadingHTTPServer(("0.0.0.0", port), make_handler(store))
+    server = ThreadingHTTPServer(("0.0.0.0", port), make_handler(store, clips))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     if log:

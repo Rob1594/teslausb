@@ -11,12 +11,13 @@ services:
     image: alpine:3.20
     container_name: teslacam-web-builder
     command: >
-      sh -c "apk add --no-cache python3 ffmpeg su-exec tzdata >/dev/null &&
+      sh -c "apk add --no-cache python3 ffmpeg su-exec tzdata font-dejavu >/dev/null &&
              exec su-exec $${PUID}:$${PGID} python3 -u /app/builder.py"
     environment:
       - PUID=3006
       - PGID=3007
-      # The car's time zone: Tesla names clips in local time (needs tzdata)
+      # The car's time zone: Tesla names clips in local time (needs tzdata).
+      # font-dejavu is for the share clips' overlay.
       - TZ=America/New_York
       - WEBCOPY_INTERVAL=600
       - WEBCOPY_QUIET=600

@@ -225,6 +225,7 @@ a { color: var(--glass); }
 .camrow { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
 .cams { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; flex: 1; }
 .camrow .text { margin-left: auto; }
+.camrow .share-btn + .text { margin-left: 0; }
 .player.fs { background: var(--asphalt); padding: 16px 24px; }
 .player.fs .stage { width: min(100%, calc((100vh - 170px) * var(--ratio))); margin: 0 auto; }
 
@@ -267,6 +268,44 @@ a { color: var(--glass); }
 .hud .gball .cross { stroke: #39434f; stroke-width: 1; }
 .hud .gball .dot { fill: var(--sodium); }
 .stage.zoomed .hud { top: 12px; }
+
+/* ------------------------------------------------------------ share clip */
+.share {
+  margin-top: 14px; padding: 14px 16px 12px; border: 1px solid var(--kerb); border-radius: 8px;
+  background: var(--shoulder);
+}
+.share-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 12px; }
+.share-head h3 { margin: 0; font: 600 18px/1.1 var(--sign); }
+.share-head .hint { margin: 0; color: var(--fog); font-size: 13px; }
+.share-head .text { margin-left: auto; }
+.share-grid { display: grid; grid-template-columns: 1fr 1fr auto; gap: 12px 24px; align-items: start; }
+.share-end, .share-len { display: grid; gap: 4px; }
+.share .lbl { color: var(--fog); font-size: 12px; }
+.share-end b, .share-len b { font: 600 20px/1.15 var(--sign); font-variant-numeric: tabular-nums; }
+.nudge { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+.share-len .text { justify-self: start; margin-top: 2px; }
+.share-opts { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 20px; margin-top: 14px; }
+.check { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer; }
+.check input { width: 16px; height: 16px; accent-color: var(--sodium); margin: 0; }
+.share-go { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; margin-top: 14px; }
+.share .go {
+  padding: 8px 18px; border-radius: 6px; border: 0; cursor: pointer; font-weight: 600;
+  background: var(--paint); color: var(--asphalt);
+}
+.share .go:disabled { opacity: .5; cursor: default; }
+.share .bar { flex: 0 1 220px; height: 6px; border-radius: 3px; background: var(--kerb); overflow: hidden; }
+.share .bar i { display: block; height: 100%; width: 0; background: var(--sodium); transition: width .3s; }
+.share .msg { margin: 0; font-size: 14px; color: var(--fog); }
+.share .msg.err { color: #f0857f; }
+.share-list { margin-top: 12px; font-size: 14px; }
+.share-list summary { cursor: pointer; color: var(--fog); }
+.share-list ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.share-list li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.share-list li span { color: var(--fog); font-size: 13px; }
+.marks i.sel {
+  top: 10px; height: 8px; margin-left: 0; border-radius: 2px;
+  background: rgba(243, 168, 59, .45); outline: 1px solid var(--sodium);
+}
 
 /* ------------------------------------------------------------ Sense HAT */
 .sensors { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--kerb); }
@@ -503,6 +542,10 @@ a { color: var(--glass); }
   .controls { gap: 10px; margin-top: 8px; flex-wrap: wrap; }
   .text { padding: 5px 10px; font-size: 14px; }
   .camrow .text { display: none; }
+  .camrow .share-btn { display: inline-block; }
+  .share { padding: 12px; }
+  .share-grid { grid-template-columns: 1fr; }
+  .share-head .text { margin-left: 0; }
   .seek { order: 5; flex-basis: 100%; height: 24px; }
   .clock { min-width: 0; flex: 1 0 auto; }
   .controls #to-trigger { margin-left: auto; }

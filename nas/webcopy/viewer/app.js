@@ -192,6 +192,7 @@
   // ------------------------------------------------------------- player
   function setZoom(i) {
     state.zoom = i;
+    if (share.open) { shareViewButtons(); shareReset(); }
     var ev = state.current;
     if (i < 0 || !ev) {
       video.style.transform = "";
@@ -288,6 +289,7 @@
     stage.style.setProperty("--tile-ratio", String(tw / th));
     stage.style.setProperty("--mosaic-ratio", String(tw * 3 / (th * 2)));
     renderCams(ev);
+    if (share.open) shareOpen(false);
     renderMarks(ev);
     setZoom(-1);
     video.src = COPIES + ev.video;
@@ -772,6 +774,182 @@
     update();
   }
 
+  // ------------------------------------------------------------- share clip
+  // Pick up to a minute, choose cameras and the overlay; the builder's API
+  // (clips.py) cuts it from the originals. On a phone the finished clip goes
+  // straight to the share sheet (Messages, AirDrop); elsewhere it downloads.
+  var SHARE_MAX = 60;
+  var share = { open: false, start: 0, end: 0, view: "front", job: null, timer: null, file: null };
+
+  function shareApi(path, body) {
+    var opts = body ? { method: "POST", body: JSON.stringify(body),
+      headers: { "Content-Type": "application/json", "X-Requested-With": "teslacam-web" } } : {};
+    return fetch("api/" + path, opts).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (d) {
+        if (!r.ok) throw new Error(d.error || "the NAS didn't answer (" + r.status + ")");
+        return d;
+      });
+    });
+  }
+
+  function clockAt(t, secs) {
+    var d = state.current && wallClock(state.current, t);
+    return d ? timeOf(d, secs !== false) : mmss(t);
+  }
+
+  function shareSet(start, end, keep) {
+    var dur = (state.current && state.current.duration) || 0;
+    start = Math.max(0, Math.min(start, dur - 1));
+    end = Math.max(start + 1, Math.min(end, dur));
+    if (end - start > SHARE_MAX) {
+      if (keep === "end") start = end - SHARE_MAX; else end = start + SHARE_MAX;
+    }
+    share.start = Math.round(start * 10) / 10;
+    share.end = Math.round(end * 10) / 10;
+    $("share-start").textContent = clockAt(share.start);
+    $("share-end").textContent = clockAt(share.end);
+    var len = Math.round(share.end - share.start);
+    $("share-len").textContent = len + (len === 1 ? " second" : " seconds");
+    shareBand();
+    shareReset();
+  }
+
+  function shareBand() {
+    var marks = $("marks"), band = marks.querySelector(".sel"), ev = state.current;
+    if (!share.open || !ev || !ev.duration) { if (band) band.remove(); return; }
+    if (!band) { band = el("i", "sel"); marks.appendChild(band); }
+    band.style.left = (share.start / ev.duration * 100) + "%";
+    band.style.width = Math.max(0.4, (share.end - share.start) / ev.duration * 100) + "%";
+  }
+
+  // Forget a finished clip when the choices change.
+  function shareReset() {
+    if (share.timer) { clearTimeout(share.timer); share.timer = null; }
+    share.job = null;
+    share.file = null;
+    $("share-make").disabled = false;
+    $("share-make").hidden = false;
+    $("share-bar").hidden = true;
+    $("share-send").hidden = true;
+    $("share-download").hidden = true;
+    var msg = $("share-msg");
+    msg.textContent = "";
+    msg.className = "msg";
+  }
+
+  function shareViewButtons() {
+    var ev = state.current, cam = $("share-cam");
+    var zoomed = ev && ev.layout && state.zoom >= 0 ? ev.layout.cameras[state.zoom] : null;
+    var named = zoomed && ["front"].indexOf(zoomed) < 0;
+    cam.hidden = !named;
+    if (named) {
+      cam.dataset.view = zoomed;
+      cam.textContent = ev.layout.labels[state.zoom] + " only";
+    }
+    if (zoomed && !share.touched) share.view = zoomed;
+    if (cam.hidden && share.view === cam.dataset.view && share.view !== "front") share.view = "front";
+    document.querySelectorAll("#share-view button").forEach(function (b) {
+      b.setAttribute("aria-pressed", String(b.dataset.view === share.view && !b.hidden));
+    });
+  }
+
+  function shareOpen(open) {
+    share.open = open;
+    $("share").hidden = !open;
+    $("share-open").setAttribute("aria-expanded", String(open));
+    if (open) {
+      var t = video.currentTime || 0;
+      share.touched = false;
+      shareViewButtons();
+      shareSet(t - 15, t + 10);
+      shareList();
+      $("share").scrollIntoView({ block: "nearest", behavior: "smooth" });
+    } else {
+      shareReset();
+      shareBand();
+    }
+  }
+
+  function shareMake() {
+    var ev = state.current;
+    if (!ev) return;
+    shareReset();
+    $("share-make").disabled = true;
+    $("share-msg").textContent = "Asking the NAS…";
+    shareApi("clip", { id: ev.id, start: share.start, end: share.end, view: share.view,
+                       overlay: $("share-overlay").checked })
+      .then(sharePoll)
+      .catch(shareFail);
+  }
+
+  function sharePoll(st) {
+    share.job = st.job;
+    if (st.state === "done") return shareDone(st);
+    if (st.state === "error") return shareFail(new Error(st.error || "couldn't make the clip"));
+    $("share-bar").hidden = false;
+    $("share-bar-fill").style.width = Math.round((st.progress || 0) * 100) + "%";
+    $("share-msg").textContent = st.state === "queued" ? "Waiting for another clip to finish…" : "Making the clip…";
+    share.timer = setTimeout(function () {
+      var job = share.job;
+      shareApi("clip/" + job).then(function (s2) {
+        if (share.job === job) sharePoll(s2);
+      }).catch(shareFail);
+    }, 800);
+  }
+
+  function shareDone(st) {
+    $("share-bar").hidden = true;
+    $("share-make").hidden = true;
+    var a = $("share-download");
+    a.href = st.url;
+    a.download = st.name;
+    a.hidden = false;
+    var mb = st.size ? " (" + (st.size / 1e6).toFixed(1) + " MB)" : "";
+    $("share-msg").textContent = "Ready" + mb + ".";
+    shareList();
+    // The share sheet needs the file in hand when the button is pressed, so
+    // fetch it now; Share… appears only where the browser can share files.
+    if (!navigator.canShare) return;
+    var job = share.job;
+    fetch(st.url).then(function (r) { return r.blob(); }).then(function (blob) {
+      if (share.job !== job) return;
+      var file = new File([blob], st.name, { type: "video/mp4" });
+      if (navigator.canShare({ files: [file] })) {
+        share.file = file;
+        $("share-send").hidden = false;
+      }
+    }).catch(function () {});
+  }
+
+  function shareFail(err) {
+    $("share-bar").hidden = true;
+    $("share-make").disabled = false;
+    $("share-make").hidden = false;
+    var msg = $("share-msg");
+    msg.textContent = (err && err.message) || "Couldn't make the clip.";
+    msg.className = "msg err";
+  }
+
+  function shareList() {
+    shareApi("clips").then(function (d) {
+      var ul = $("share-items");
+      ul.textContent = "";
+      (d.clips || []).slice(0, 20).forEach(function (c) {
+        var li = el("li");
+        var a = el("a", null, c.title);
+        a.href = c.url;
+        a.download = c.name;
+        li.appendChild(a);
+        li.appendChild(el("span", null, (c.size / 1e6).toFixed(1) + " MB"));
+        ul.appendChild(li);
+      });
+      if (!(d.clips || []).length) ul.appendChild(el("li", null, "None yet."));
+      $("share-list").querySelector("summary").textContent =
+        "Clips you've made" + ((d.clips || []).length ? " (" + d.clips.length + ")" : "") +
+        ", kept " + (d.keep_days || 30) + " days";
+    }).catch(function () {});
+  }
+
   // ------------------------------------------------------------- map + stats
   function ensureMap() {
     if (state.map || !window.L) return state.map;
@@ -983,6 +1161,47 @@
       });
       video.playbackRate = +b.dataset.rate;
     });
+  });
+
+  $("share-open").addEventListener("click", function () { shareOpen(!share.open); });
+  $("share-close").addEventListener("click", function () { shareOpen(false); });
+  document.querySelectorAll(".share-end").forEach(function (box) {
+    var which = box.dataset.end;
+    box.querySelectorAll("[data-adj]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var d = +b.dataset.adj;
+        if (which === "start") shareSet(share.start + d, share.end, "start");
+        else shareSet(share.start, share.end + d, "end");
+      });
+    });
+    box.querySelector("[data-here]").addEventListener("click", function () {
+      var t = video.currentTime || 0;
+      if (which === "start") shareSet(t, Math.max(share.end, t + 1), "start");
+      else shareSet(Math.min(share.start, t - 1), t, "end");
+    });
+  });
+  $("share-preview").addEventListener("click", function () {
+    video.currentTime = share.start;
+    video.play().catch(function () {});
+    var stopAt = share.end;
+    function check() {
+      if (video.currentTime >= stopAt) { video.pause(); video.removeEventListener("timeupdate", check); }
+    }
+    video.addEventListener("timeupdate", check);
+  });
+  document.querySelectorAll("#share-view button").forEach(function (b) {
+    b.addEventListener("click", function () {
+      share.view = b.dataset.view;
+      share.touched = true;
+      shareViewButtons();
+      shareReset();
+    });
+  });
+  $("share-overlay").addEventListener("change", shareReset);
+  $("share-make").addEventListener("click", shareMake);
+  $("share-send").addEventListener("click", function () {
+    if (!share.file) return;
+    navigator.share({ files: [share.file] }).catch(function () {});
   });
 
   document.querySelectorAll("#sense-window button").forEach(function (b) {

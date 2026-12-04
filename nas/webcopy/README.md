@@ -68,6 +68,22 @@ Left and right: Sense HAT logs written before the logger's fix for the
 accelerometer's mirrored axes have them swapped. `trips.lateral_sign` checks
 each log against the GPS course and corrects it, so old and new logs agree.
 
+## Share clips
+
+**Share clip** under the video picks a range around the current moment
+(15 s before to 10 s after, up to a minute) with buttons to move either end,
+the cameras (front, all six, front with the rear camera inset, or the camera
+you're zoomed into) and an optional overlay with the speed, clock and a
+g-ball (Sense HAT when the drive has it, else the car's sensor). The
+builder's API (`clips.py`, one clip at a time) cuts it from Tesla's original
+files, not the web copy, with H.264 capped at about 2.8 Mbit/s so a minute
+is roughly 20 MB and sends in a text message. Clips land in
+`copies/shared/`, are listed under "Clips you've made" and are deleted
+after 30 days. On a phone, **Share…** opens the share sheet (Messages,
+AirDrop); elsewhere **Download**. The overlay is an ASS subtitle file burned
+in by libass, so the builder installs `font-dejavu`. No location is put in
+the file. The viewer still has no login: keep it on the LAN or VPN.
+
 ## Trips and mileage log
 
 `trips.html` lists every drive by month: route, speed graph, miles, time,
@@ -101,4 +117,4 @@ There is no login: keep port 5001 on the home network or a private VPN.
 Anyone who can open the page can change the mileage log.
 
 Tests: `python3 -m pytest tests/test_webcopy_builder.py
-tests/test_webcopy_trips.py tests/test_webcopy_sense.py` (the builder's end-to-end test needs ffmpeg).
+tests/test_webcopy_trips.py tests/test_webcopy_sense.py tests/test_webcopy_clips.py` (the builder's end-to-end test needs ffmpeg).
