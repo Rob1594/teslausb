@@ -305,6 +305,7 @@
     $("graph").textContent = "";
     $("seekwrap").classList.remove("graph");
     renderTrip(ev);
+    loadSense(ev);
     if (ev.telemetry) {
       fetch(COPIES + ev.telemetry, { cache: "force-cache" })
         .then(function (r) { return r.ok ? r.json() : null; })
@@ -428,6 +429,258 @@
     tip.hidden = false;
   }
 
+  // ------------------------------------------------------------- Sense HAT
+  // sense.json (made by the builder) holds the Pi's Sense HAT readings on the
+  // video's own clock: lg forward g (+ speeding up), cg sideways g (+ left),
+  // vg vertical g (bumps), yaw turn rate in deg/s (+ left), and marks
+  // (joystick presses). The car's own accelerometer is in telemetry.json:
+  // gy forward, gx sideways with + to the right.
+  var LANES = [
+    { key: "lg", car: "gy", carSign: 1, name: "Forward", note: "+ speeding up", range: 1.0, unit: "g" },
+    { key: "cg", car: "gx", carSign: -1, name: "Sideways", note: "+ left", range: 1.0, unit: "g" },
+    { key: "vg", name: "Bumps", note: "up and down", range: 0.5, unit: "g" },
+    { key: "yaw", name: "Turn rate", note: "+ left", range: 50, unit: "°/s" }
+  ];
+  var GG_RANGE = 1.0, TRAIL = 3;
+  var SODIUM = "#f3a83b", GLASS = "rgba(99, 199, 230, .85)", PAINT = "#e9eef3",
+      FOG = "#8c99aa", KERB = "#2e3947";
+  var sense = { data: null, win: 30, showCar: true, lastT: null, dragging: false };
+
+  function lowerBound(arr, x) {
+    var lo = 0, hi = arr.length;
+    while (lo < hi) {
+      var mid = (lo + hi) >> 1;
+      if (arr[mid] < x) lo = mid + 1; else hi = mid;
+    }
+    return lo;
+  }
+
+  function loadSense(ev) {
+    sense.data = null;
+    sense.lastT = null;
+    $("sensors").hidden = true;
+    if (!ev.sense) return;
+    fetch(COPIES + ev.sense, { cache: "force-cache" })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        if (state.current !== ev || !d || !d.t || !d.t.length) return;
+        sense.data = d;
+        var sync = d.sync || {};
+        $("sense-sync").textContent = sync.synced
+          ? "Lined up with the car's own accelerometer, clip by clip."
+          : "Lined up by the clocks only (too little driving to compare).";
+        renderSenseMarks(ev, d.marks || []);
+        $("sensors").hidden = false;
+        drawSense(video.currentTime || 0, true);
+      })
+      .catch(function () {});
+  }
+
+  function renderSenseMarks(ev, marks) {
+    var box = $("sense-marks");
+    box.textContent = "";
+    box.hidden = !marks.length;
+    if (!marks.length) return;
+    box.appendChild(el("span", null, "Marked with the joystick:"));
+    marks.forEach(function (t) {
+      var d = wallClock(ev, t);
+      var b = el("button", "text", d ? timeOf(d, true) : mmss(t));
+      b.type = "button";
+      b.addEventListener("click", function () {
+        video.currentTime = Math.max(0, t - 5);
+        video.play().catch(function () {});
+      });
+      box.appendChild(b);
+    });
+  }
+
+  function fitCanvas(c) {
+    var dpr = window.devicePixelRatio || 1;
+    var w = c.clientWidth, h = c.clientHeight;
+    if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) {
+      c.width = Math.round(w * dpr);
+      c.height = Math.round(h * dpr);
+    }
+    var ctx = c.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { ctx: ctx, w: w, h: h };
+  }
+
+  function senseAt(t) {
+    var d = sense.data, i = lowerBound(d.t, t);
+    if (i > 0 && (i >= d.t.length || t - d.t[i - 1] < d.t[i] - t)) i--;
+    return i < d.t.length && Math.abs(d.t[i] - t) <= 0.3 ? i : -1;
+  }
+
+  function drawSense(t, force) {
+    if (!sense.data || $("sensors").hidden) return;
+    if (!force && sense.lastT !== null && Math.abs(sense.lastT - t) < 0.02) return;
+    sense.lastT = t;
+    drawChart(t);
+    drawGG(t);
+    readout(t);
+  }
+
+  function signed(v, digits) {
+    return (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(digits);
+  }
+
+  function readout(t) {
+    var d = sense.data, i = senseAt(t);
+    function put(id, text, note) {
+      var dd = $(id);
+      dd.textContent = text;
+      if (note) dd.appendChild(el("small", null, note));
+    }
+    if (i < 0) {
+      ["sr-lg", "sr-cg", "sr-vg", "sr-yaw"].forEach(function (id) { put(id, "–"); });
+      return;
+    }
+    var lg = d.lg[i], cg = d.cg[i], vg = d.vg[i], yaw = d.yaw[i];
+    put("sr-lg", Math.abs(lg).toFixed(2) + " g",
+        Math.abs(lg) < 0.03 ? "" : lg > 0 ? "speeding up" : "braking");
+    put("sr-cg", Math.abs(cg).toFixed(2) + " g", Math.abs(cg) < 0.03 ? "" : cg > 0 ? "left" : "right");
+    put("sr-vg", signed(vg, 2) + " g");
+    put("sr-yaw", Math.abs(yaw).toFixed(0) + "°/s", Math.abs(yaw) < 2 ? "" : yaw > 0 ? "left" : "right");
+  }
+
+  function tickStep(win) { return win <= 10 ? 2 : win <= 30 ? 5 : 20; }
+
+  function drawChart(t) {
+    var d = sense.data, tel = state.tel;
+    var f = fitCanvas($("sense-chart")), ctx = f.ctx, W = f.w, H = f.h;
+    var axis = 20, laneH = (H - axis) / LANES.length, win = sense.win;
+    var t0 = t - win / 2, t1 = t + win / 2;
+    function xOf(v) { return (v - t0) / win * W; }
+    ctx.clearRect(0, 0, W, H);
+    ctx.font = "12px " + getComputedStyle(document.body).fontFamily;
+    ctx.textBaseline = "top";
+
+    // joystick marks behind everything
+    (d.marks || []).forEach(function (m) {
+      if (m < t0 || m > t1) return;
+      ctx.fillStyle = "rgba(243, 168, 59, .16)";
+      ctx.fillRect(xOf(m) - 1.5, 0, 3, H - axis);
+    });
+
+    LANES.forEach(function (lane, n) {
+      var top = n * laneH, mid = top + laneH / 2, k = (laneH / 2 - 4) / lane.range;
+      if (n) {
+        ctx.fillStyle = KERB;
+        ctx.fillRect(0, Math.round(top), W, 1);
+      }
+      ctx.strokeStyle = "rgba(140, 153, 170, .25)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([2, 4]);
+      ctx.beginPath(); ctx.moveTo(0, Math.round(mid) + .5); ctx.lineTo(W, Math.round(mid) + .5); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.save();
+      ctx.beginPath(); ctx.rect(0, top + 1, W, laneH - 1); ctx.clip();
+      function trace(times, values, sign, color, dash, width) {
+        var i = Math.max(0, lowerBound(times, t0) - 1), prev = null;
+        ctx.strokeStyle = color; ctx.lineWidth = width; ctx.setLineDash(dash);
+        ctx.beginPath();
+        for (; i < times.length && times[i] <= t1 + 0.5; i++) {
+          var v = values[i];
+          if (v == null) { prev = null; continue; }
+          var x = xOf(times[i]), y = mid - sign * v * k;
+          if (prev === null || times[i] - prev > 0.6) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+          prev = times[i];
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (lane.car && sense.showCar && tel && tel[lane.car]) {
+        trace(tel.t, tel[lane.car], lane.carSign, GLASS, [4, 3], 1.2);
+      }
+      trace(d.t, d[lane.key], 1, SODIUM, [], 1.7);
+      ctx.restore();
+      // lane label and its scale, on a backing so traces don't run through them
+      var label = lane.name + "  ", note = lane.note;
+      var full = ctx.measureText(label + note).width;
+      ctx.fillStyle = "rgba(35, 44, 56, .82)";
+      ctx.fillRect(4, top + 2, full + 8, 18);
+      var scale = "\u00b1" + lane.range + " " + lane.unit, sw = ctx.measureText(scale).width;
+      ctx.fillRect(W - sw - 12, top + 2, sw + 8, 18);
+      ctx.fillStyle = PAINT;
+      ctx.fillText(label, 8, top + 5);
+      var lw = ctx.measureText(label).width;
+      ctx.fillStyle = FOG;
+      ctx.fillText(note, 8 + lw, top + 5);
+      ctx.textAlign = "right";
+      ctx.fillText(scale, W - 8, top + 5);
+      ctx.textAlign = "left";
+    });
+
+    // time axis: seconds from now
+    var step = tickStep(win);
+    ctx.fillStyle = FOG;
+    ctx.textAlign = "center";
+    for (var s = Math.ceil(-win / 2 / step) * step; s <= win / 2; s += step) {
+      var x = xOf(t + s);
+      ctx.fillRect(Math.round(x), H - axis, 1, 4);
+      if (s !== 0 && x > 16 && x < W - 16) ctx.fillText((s > 0 ? "+" : "−") + Math.abs(s) + " s", x, H - axis + 5);
+    }
+    ctx.textAlign = "left";
+    // now
+    ctx.fillStyle = PAINT;
+    ctx.fillRect(Math.round(W / 2) - 1, 0, 2, H - axis + 4);
+    ctx.textAlign = "center";
+    ctx.fillText("now", W / 2, H - axis + 5);
+    ctx.textAlign = "left";
+  }
+
+  function drawGG(t) {
+    var d = sense.data, f = fitCanvas($("sense-gg")), ctx = f.ctx, S = f.w;
+    var c = S / 2, k = (S / 2 - 8) / GG_RANGE;
+    ctx.clearRect(0, 0, S, S);
+    ctx.lineWidth = 1;
+    [0.5, 1.0].forEach(function (r, n) {
+      ctx.strokeStyle = n ? "#4a5666" : "#39434f";
+      ctx.setLineDash(n ? [] : [3, 3]);
+      ctx.beginPath(); ctx.arc(c, c, r * k, 0, Math.PI * 2); ctx.stroke();
+    });
+    ctx.setLineDash([]);
+    ctx.strokeStyle = "#39434f";
+    ctx.beginPath(); ctx.moveTo(c, 4); ctx.lineTo(c, S - 4); ctx.moveTo(4, c); ctx.lineTo(S - 4, c); ctx.stroke();
+    ctx.fillStyle = FOG;
+    ctx.font = "10px " + getComputedStyle(document.body).fontFamily;
+    ctx.textBaseline = "top";
+    ctx.fillText("0.5", c + 0.5 * k * 0.72 + 2, c - 0.5 * k * 0.72 - 12);
+    ctx.fillText("1 g", c + k * 0.72 + 2, c - k * 0.72 - 12);
+    // Felt force: speeding up pushes the dot back (down), a left turn pushes it right.
+    var i = lowerBound(d.t, t - TRAIL), prev = null;
+    ctx.lineCap = "round";
+    for (; i < d.t.length && d.t[i] <= t; i++) {
+      var x = c + Math.max(-1.1, Math.min(1.1, d.cg[i] / GG_RANGE)) * k;
+      var y = c + Math.max(-1.1, Math.min(1.1, d.lg[i] / GG_RANGE)) * k;
+      if (prev && d.t[i] - prev.t < 0.6) {
+        var age = (t - d.t[i]) / TRAIL;
+        ctx.strokeStyle = "rgba(243, 168, 59, " + (0.75 * (1 - age)).toFixed(3) + ")";
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(prev.x, prev.y); ctx.lineTo(x, y); ctx.stroke();
+      }
+      prev = { t: d.t[i], x: x, y: y };
+    }
+    var j = senseAt(t);
+    if (j >= 0) {
+      ctx.fillStyle = SODIUM;
+      ctx.beginPath();
+      ctx.arc(c + Math.max(-1.1, Math.min(1.1, d.cg[j] / GG_RANGE)) * k,
+              c + Math.max(-1.1, Math.min(1.1, d.lg[j] / GG_RANGE)) * k, 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function chartSeek(e) {
+    var ev = state.current;
+    if (!ev || !sense.data) return;
+    var r = $("sense-chart").getBoundingClientRect();
+    var dt = ((e.clientX - r.left) / r.width - 0.5) * sense.win;
+    video.currentTime = Math.max(0, Math.min(ev.duration || 0, (sense.base || 0) + dt));
+    update();
+  }
+
   // ------------------------------------------------------------- map + stats
   function ensureMap() {
     if (state.map || !window.L) return state.map;
@@ -525,7 +778,7 @@
   }
 
   function currentRate() {
-    var b = document.querySelector(".cluster [aria-pressed=true]");
+    var b = document.querySelector("#rate [aria-pressed=true]");
     return b ? +b.dataset.rate : 1;
   }
 
@@ -538,6 +791,7 @@
     $("clock-pos").textContent = mmss(t) + " / " + mmss(ev.duration);
     if (!state.seeking) seek.value = String(t);
     if (state.tel) updateHud(t);
+    if (sense.data) drawSense(t);
     seek.style.setProperty("--p", (t / (ev.duration || 1) * 100) + "%");
     var playing = !video.paused && !video.ended;
     $("play-icon").setAttribute("d", playing ? "M7 5h4v14H7zM13 5h4v14h-4z" : "M8 5v14l11-7z");
@@ -630,14 +884,54 @@
       renderList();
     });
   });
-  document.querySelectorAll(".cluster button").forEach(function (b) {
+  document.querySelectorAll("#rate button").forEach(function (b) {
     b.addEventListener("click", function () {
-      document.querySelectorAll(".cluster button").forEach(function (o) {
+      document.querySelectorAll("#rate button").forEach(function (o) {
         o.setAttribute("aria-pressed", String(o === b));
       });
       video.playbackRate = +b.dataset.rate;
     });
   });
+
+  document.querySelectorAll("#sense-window button").forEach(function (b) {
+    b.addEventListener("click", function () {
+      document.querySelectorAll("#sense-window button").forEach(function (o) {
+        o.setAttribute("aria-pressed", String(o === b));
+      });
+      sense.win = +b.dataset.win;
+      drawSense(video.currentTime || 0, true);
+    });
+  });
+  $("sense-car").addEventListener("click", function () {
+    sense.showCar = !sense.showCar;
+    this.setAttribute("aria-pressed", String(sense.showCar));
+    drawSense(video.currentTime || 0, true);
+  });
+  // Click on the chart to jump there; drag it sideways to scrub, like a map.
+  var chart = $("sense-chart");
+  chart.addEventListener("pointerdown", function (e) {
+    if (!sense.data) return;
+    sense.dragging = true;
+    sense.moved = false;
+    sense.base = video.currentTime || 0;
+    sense.startX = e.clientX;
+    chart.setPointerCapture(e.pointerId);
+  });
+  chart.addEventListener("pointermove", function (e) {
+    if (!sense.dragging) return;
+    if (Math.abs(e.clientX - sense.startX) > 4) sense.moved = true;
+    if (!sense.moved) return;
+    var r = chart.getBoundingClientRect();
+    var dt = -(e.clientX - sense.startX) / r.width * sense.win;
+    video.currentTime = Math.max(0, Math.min(state.current.duration || 0, sense.base + dt));
+    update();
+  });
+  chart.addEventListener("pointerup", function (e) {
+    if (sense.dragging && !sense.moved) chartSeek(e);
+    sense.dragging = false;
+  });
+  chart.addEventListener("pointercancel", function () { sense.dragging = false; });
+  window.addEventListener("resize", function () { drawSense(video.currentTime || 0, true); });
 
   $("play").addEventListener("click", togglePlay);
   $("to-trigger").addEventListener("click", function () {
@@ -668,6 +962,7 @@
   });
   (function loop() {
     if (state.tel && !video.paused) updateHud(video.currentTime);
+    if (sense.data && !video.paused) drawSense(video.currentTime);
     requestAnimationFrame(loop);
   })();
   video.addEventListener("waiting", function () { $("buffering").hidden = false; });

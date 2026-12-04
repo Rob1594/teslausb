@@ -34,6 +34,10 @@ Telemetry: clips recorded while driving carry Tesla's per-frame telemetry
 is read with teslacam_sei.py (a copy of run/teslacam-sei) and saved next to
 each copy as telemetry.json for the viewer's HUD and map. RecentClips minutes
 recorded while parked are left out of drives.
+
+Sense HAT: when a copy overlaps a Pi GPS log with a Sense HAT log next to it,
+its g-forces and turn rate are lined up with the video and saved as
+sense.json (see sense.py) for the viewer's sensor panel.
 """
 
 import datetime
@@ -53,6 +57,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import trips as trips_mod  # noqa: E402
+import sense as sense_mod  # noqa: E402
 
 BUILD_VERSION = 1
 TELEMETRY_VERSION = 2   # telemetry + preview clip; bump to redo them
@@ -844,6 +849,52 @@ class Builder(object):
         })
         return len(events)
 
+    def add_sense(self, cids):
+        """sense.json for copies that overlap a trip with a Sense HAT log.
+        Redone when the copy or one of its trips changes."""
+        index = load_json(os.path.join(self.output, "trips.json"), {})
+        trips = index.get("trips") or []
+        for cid in cids:
+            dest = os.path.join(self.output, cid)
+            meta = load_json(os.path.join(dest, "meta.json"), None)
+            if not meta or not meta.get("telemetry") or not meta.get("timeline"):
+                continue
+            try:
+                start, end = sense_mod.copy_span(meta["timeline"])
+                found = sense_mod.overlapping(trips, start, end)
+                sig = hashlib.sha1(json.dumps(
+                    [sense_mod.SENSE_VERSION, meta.get("signature"),
+                     sorted((t["id"], t.get("signature")) for t in found)]).encode()).hexdigest()[:16]
+                if meta.get("sense_sig") == sig:
+                    continue
+                cols = None
+                if found:
+                    tel = load_json(os.path.join(self.output, meta["telemetry"]), {})
+                    sources = []
+                    for t in found:
+                        path = os.path.join(self.source, t["log"])
+                        sources.append((trips_mod.read_log(path),
+                                        sense_mod.read_imu_rows(path[:-len(".csv")] + "-imu.csv")))
+                    cols = sense_mod.sense_track(meta["timeline"], tel, sources)
+                if cols:
+                    write_json(os.path.join(dest, "sense.json"), cols)
+                    meta["sense"] = "%s/sense.json" % cid
+                    meta["sense_sync"] = cols["sync"]["synced"]
+                    log("sense data for %s (%d samples, %s)" % (
+                        cid, len(cols["t"]), "synced %+.2fs" % cols["sync"]["shift"]
+                        if cols["sync"]["synced"] else "clocks only"))
+                else:
+                    meta.pop("sense", None)
+                    meta.pop("sense_sync", None)
+                    try:
+                        os.remove(os.path.join(dest, "sense.json"))
+                    except OSError:
+                        pass
+                meta["sense_sig"] = sig
+                write_json(os.path.join(dest, "meta.json"), meta)
+            except Exception as e:  # sensor data must never stop the video builds
+                self.note_error(cid, "sense: %s" % e)
+
     def scan_trips(self):
         try:
             found = self.trips.scan()
@@ -875,8 +926,9 @@ class Builder(object):
                 continue
             todo.append((job, sig))
         self.prune_drives(by_id)
-        self.write_index(by_id)
         self.scan_trips()
+        self.add_sense(sorted(by_id))
+        self.write_index(by_id)
         built = 0
         for n, (job, sig) in enumerate(todo):
             log("building %s (%d segments)" % (job["id"], len(job["segments"])))
@@ -887,6 +939,8 @@ class Builder(object):
                     meta = self.add_telemetry(job, meta)
                 except Exception as e:
                     self.note_error(job["id"], "telemetry: %s" % e)
+                self.add_sense([job["id"]])
+                meta = load_json(os.path.join(self.output, job["id"], "meta.json"), meta)
                 built += 1
                 log("built %s: %.0fs of video in %.0fs, %.1f MB" % (
                     job["id"], meta["duration"], time.time() - started,

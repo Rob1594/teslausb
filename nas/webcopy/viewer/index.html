@@ -78,7 +78,7 @@
         <div class="marks" id="marks" aria-hidden="true"></div>
         <p class="graphtip" id="graphtip" hidden></p>
       </div>
-      <div class="cluster" role="group" aria-label="Speed">
+      <div class="cluster" id="rate" role="group" aria-label="Speed">
         <button type="button" data-rate="1" aria-pressed="true">1×</button>
         <button type="button" data-rate="2" aria-pressed="false">2×</button>
         <button type="button" data-rate="4" aria-pressed="false">4×</button>
@@ -89,6 +89,39 @@
       <div class="cams" id="cams" role="group" aria-label="Camera"></div>
       <button type="button" id="fullscreen" class="text" hidden>Full screen</button>
     </div>
+    <section class="sensors" id="sensors" hidden aria-labelledby="sense-title">
+      <div class="sensors-head">
+        <h3 id="sense-title">Sense HAT</h3>
+        <p class="sync" id="sense-sync"></p>
+        <div class="sense-tools">
+          <div class="legend">
+            <span class="key sense">Sense HAT</span>
+            <button type="button" class="key car" id="sense-car" aria-pressed="true"
+                    title="Show Tesla's own accelerometer for comparison">Car's sensor</button>
+          </div>
+          <div class="cluster" id="sense-window" role="group" aria-label="Time shown">
+            <button type="button" data-win="10" aria-pressed="false">10 s</button>
+            <button type="button" data-win="30" aria-pressed="true">30 s</button>
+            <button type="button" data-win="120" aria-pressed="false">2 min</button>
+          </div>
+        </div>
+      </div>
+      <div class="sensors-body">
+        <div class="ggwrap">
+          <canvas id="sense-gg" width="170" height="170" role="img"
+                  aria-label="G-force you feel, with the last 3 seconds as a trail"></canvas>
+          <dl class="readout" id="sense-readout">
+            <div><dt>Forward</dt><dd id="sr-lg">–</dd></div>
+            <div><dt>Sideways</dt><dd id="sr-cg">–</dd></div>
+            <div><dt>Bumps</dt><dd id="sr-vg">–</dd></div>
+            <div><dt>Turn rate</dt><dd id="sr-yaw">–</dd></div>
+          </dl>
+        </div>
+        <canvas id="sense-chart" role="img"
+                aria-label="Sense HAT readings around the current moment. Click or drag to move through the video."></canvas>
+      </div>
+      <div class="sense-marks" id="sense-marks" hidden></div>
+    </section>
     <section class="trip" id="trip" hidden aria-label="Drive">
       <div class="map" id="map"></div>
       <dl class="stats" id="stats"></dl>

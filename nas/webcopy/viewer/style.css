@@ -268,6 +268,44 @@ a { color: var(--glass); }
 .hud .gball .dot { fill: var(--sodium); }
 .stage.zoomed .hud { top: 12px; }
 
+/* ------------------------------------------------------------ Sense HAT */
+.sensors { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--kerb); }
+.sensors-head {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 10px;
+}
+.sensors-head h3 { margin: 0; font: 600 18px/1.1 var(--sign); }
+.sensors-head .sync { margin: 0; color: var(--fog); font-size: 13px; }
+.sense-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; margin-left: auto; }
+.legend { display: flex; align-items: center; gap: 4px; font-size: 13px; }
+.legend .key { display: inline-flex; align-items: center; gap: 7px; padding: 5px 8px; color: var(--paint); }
+.legend .key::before { content: ""; width: 18px; height: 0; border-top: 2px solid var(--sodium); }
+.legend .key.car::before { border-top: 2px dashed var(--glass); }
+.legend button.key {
+  background: none; border: 1px solid transparent; border-radius: 6px; cursor: pointer;
+}
+.legend button.key[aria-pressed="false"] { color: var(--fog); }
+.legend button.key[aria-pressed="false"]::before { opacity: .35; }
+.legend button.key:hover { border-color: var(--kerb); }
+.sensors-body {
+  display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 18px; align-items: start;
+}
+.ggwrap canvas { display: block; width: 170px; height: 170px; }
+.readout { margin: 10px 0 0; display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
+.readout div { border-top: 1px solid var(--kerb); padding-top: 4px; }
+.readout dt { color: var(--fog); font-size: 12px; }
+.readout dd {
+  margin: 1px 0 0; font: 600 16px/1.15 var(--sign); font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.readout dd small { display: block; font: 12px/1.3 var(--text); color: var(--fog); min-height: 1.3em; }
+#sense-chart {
+  display: block; width: 100%; height: 252px; border-radius: 6px;
+  background: var(--shoulder); cursor: ew-resize; touch-action: pan-y;
+}
+.sense-marks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
+.sense-marks span { color: var(--fog); font-size: 13px; margin-right: 4px; }
+.sense-marks button { padding: 4px 10px; font-size: 13px; }
+
 /* ------------------------------------------------------------ trip */
 .trip {
   display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(220px, 1fr);
@@ -496,4 +534,11 @@ a { color: var(--glass); }
   .places { margin: 14px 14px 0; }
   .seek.graph { height: 52px; }
   .seek .graph { height: 34px; }
+  .sensors { margin-top: 12px; padding-top: 10px; }
+  .sense-tools { margin-left: 0; }
+  .sensors-body { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .ggwrap { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 12px; align-items: center; }
+  .ggwrap canvas { width: 120px; height: 120px; }
+  .readout { margin: 0; }
+  #sense-chart { height: 220px; }
 }

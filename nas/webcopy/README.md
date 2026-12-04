@@ -39,6 +39,25 @@ day folders) older than DAYS (default 90) from the archive; run it daily from
 cron. Saved and Sentry events are never touched, and the builder removes the
 web copies of pruned drives on its next scan.
 
+## Sense HAT under the video
+
+When a drive's web copy overlaps a GPS log with a Sense HAT log next to it,
+the builder writes `sense.json` (`sense.py`): every Sense HAT reading during
+the footage, on the video's own clock. The viewer shows it under the video:
+forward and sideways g, bumps and turn rate as a strip chart centred on the
+current moment (10 s, 30 s or 2 min wide; click to jump, drag to scrub), a
+g-g ball with a 3-second trail, joystick marks you can jump to, and Tesla's
+own accelerometer dashed alongside for comparison.
+
+Tesla names each clip after the second it starts, so a clip's footage can
+be up to a second off its name. The builder lines the two sensors up by
+cross-correlating their forward g, first for the whole copy and then clip
+by clip, which gets each clip to about a tenth of a second.
+
+Left and right: Sense HAT logs written before the logger's fix for the
+accelerometer's mirrored axes have them swapped. `trips.lateral_sign` checks
+each log against the GPS course and corrects it, so old and new logs agree.
+
 ## Trips and mileage log
 
 `trips.html` lists every drive by month: route, speed graph, miles, time,
@@ -72,4 +91,4 @@ There is no login: keep port 5001 on the home network or a private VPN.
 Anyone who can open the page can change the mileage log.
 
 Tests: `python3 -m pytest tests/test_webcopy_builder.py
-tests/test_webcopy_trips.py` (the builder's end-to-end test needs ffmpeg).
+tests/test_webcopy_trips.py tests/test_webcopy_sense.py` (the builder's end-to-end test needs ffmpeg).

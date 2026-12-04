@@ -12,6 +12,7 @@ something that can be rebuilt) and changed through a small JSON API that the
 viewer's nginx proxies to.
 """
 
+import bisect
 import csv
 import glob
 import json
@@ -21,7 +22,7 @@ import re
 import threading
 import time
 
-TRIPS_VERSION = 5
+TRIPS_VERSION = 6
 STEP = 1.0                 # seconds between route samples
 MPS_PER_MPH = 0.44704
 IDLE_MPH = 2.0             # below this counts as stopped (gps-logger's own)
@@ -268,6 +269,40 @@ def refine_shift(rows, imu, span=0.6, step=0.01):
                 best, best_c = shift, c
         k += 1
     return best if best_c >= 0.6 else 0.0
+
+
+def lateral_sign(rows, imu):
+    """-1 if this log's lat_g is + for right turns, else 1.
+
+    Sense HAT logs from before the logger's fix for the mirrored
+    accelerometer axes have left and right swapped. The GPS course says which
+    way the car was turning, so check against it rather than trusting dates.
+    imu: smoothed, in GPS time."""
+    turns = []
+    for a, b in zip(rows[::10], rows[10::10]):   # ~1 s apart
+        dt = b[0] - a[0]
+        if 0.5 <= dt <= 2.0 and min(a[3], b[3]) >= DRIVE_MPH \
+                and a[4] is not None and b[4] is not None:
+            turns.append(((a[0] + b[0]) / 2.0, ((b[4] - a[4] + 540.0) % 360.0 - 180.0) / dt))
+    if len(turns) < 60 or len(imu) < 100:
+        return 1
+    times = [r[0] for r in imu]
+    pairs = []
+    for t, rate in turns:
+        i = bisect.bisect_left(times, t)
+        if 0 < i < len(times) and times[i] - times[i - 1] <= 0.3:
+            pairs.append((rate, imu[i][2]))   # rate: + clockwise (right turn)
+    if len(pairs) < 60:
+        return 1
+    n = float(len(pairs))
+    mx = sum(a for a, _ in pairs) / n
+    my = sum(b for _, b in pairs) / n
+    sxy = sum((a - mx) * (b - my) for a, b in pairs)
+    sxx = sum((a - mx) ** 2 for a, _ in pairs)
+    syy = sum((b - my) ** 2 for _, b in pairs)
+    if sxx <= 0 or syy <= 0:
+        return 1
+    return -1 if sxy / math.sqrt(sxx * syy) > 0.2 else 1
 
 
 def add_g_columns(cols, t0, imu, step=STEP):
@@ -557,9 +592,10 @@ class TripIndex(object):
             raw = imu_in_gps_time(imu, offset)
             g = smooth_imu(raw)
             shift = refine_shift(rows, g)
-            if shift:
-                raw = [(t - shift, lon, lat) for t, lon, lat in raw]
-                g = [(t - shift, lon, lat) for t, lon, lat in g]
+            side = lateral_sign(rows, g)
+            if shift or side < 0:
+                raw = [(t - shift, lon, lat * side) for t, lon, lat in raw]
+                g = [(t - shift, lon, lat * side) for t, lon, lat in g]
             moments = g_moments(rows, g)
             if moments:
                 add_g_columns(cols, rows[0][0], g)
