@@ -191,7 +191,10 @@ class Orientation(object):
         vert = dot(accel, self.up) - 1.0
         if self.fwd is None:
             return None, None, vert
-        left = cross(self.up, self.fwd)
+        # The LSM9DS1's accelerometer axes are mirrored (a left-handed frame)
+        # as the Sense HAT reports them, so fwd x up points left, not up x fwd.
+        # Checked against GPS heading on real drives.
+        left = cross(self.fwd, self.up)
         return dot(accel, self.fwd), dot(accel, left), vert
 
 

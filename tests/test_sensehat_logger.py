@@ -43,7 +43,9 @@ def rot(v):
 
 
 def car_to_sensor(lon, lat, vert=0.0):
-    return rot((lon, lat, 1.0 + vert))
+    # The Sense HAT's accelerometer frame is mirrored (left-handed): flip the
+    # lateral axis before the rotation, like the real chip.
+    return rot((lon, -lat, 1.0 + vert))
 
 
 def test_orientation_learns_mount_from_launch(sh):
