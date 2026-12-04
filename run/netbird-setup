@@ -122,6 +122,18 @@ function do_install () {
   then
     netbird service install
   fi
+  # NetBird's unit logs to /var/log/netbird, which is on the root filesystem
+  # here: files open for writing there keep / from going back to read-only.
+  # Send its log to the (volatile) journal instead.
+  mkdir -p /etc/systemd/system/netbird.service.d
+  cat > /etc/systemd/system/netbird.service.d/teslausb.conf << 'EOF'
+[Service]
+ExecStart=
+ExecStart=/usr/bin/netbird service run --log-level info --daemon-addr unix:///var/run/netbird.sock --log-file console
+StandardOutput=journal
+StandardError=journal
+EOF
+  systemctl daemon-reload
   systemctl enable netbird > /dev/null 2>&1 || true
   systemctl restart netbird || netbird service start || true
   say "installed: $(netbird version 2> /dev/null || echo unknown version)"
