@@ -313,6 +313,7 @@
           if (state.current !== ev || !tel) return;
           state.tel = tel;
           drawRoute(ev, tel);
+          senseOnMap();
           drawGraph(ev, tel);
           update();
         })
@@ -354,11 +355,13 @@
     pedal.className = "pedal" + (tel.brk[i] ? " brake" : "");
     $("hud-pedal-fill").style.height = Math.max(0, Math.min(100, tel.acc[i])) + "%";
     // Felt force: speeding up pushes the dot back, a right turn pushes it left.
-    var gx = Math.max(-1, Math.min(1, tel.gx[i] / G_RANGE));
-    var gy = Math.max(-1, Math.min(1, tel.gy[i] / G_RANGE));
-    var dot = $("hud-g");
-    dot.setAttribute("cx", String(20 - gx * 16));
-    dot.setAttribute("cy", String(20 + gy * 16));
+    if (!hudFromSense(t)) {
+      var gx = Math.max(-1, Math.min(1, tel.gx[i] / G_RANGE));
+      var gy = Math.max(-1, Math.min(1, tel.gy[i] / G_RANGE));
+      var dot = $("hud-g");
+      dot.setAttribute("cx", String(20 - gx * 16));
+      dot.setAttribute("cy", String(20 + gy * 16));
+    }
     if (state.layers && state.layers.pos && tel.lat[i] != null) {
       state.layers.pos.setLatLng([tel.lat[i], tel.lon[i]]);
     }
@@ -444,7 +447,8 @@
   var GG_RANGE = 1.0, TRAIL = 3;
   var SODIUM = "#f3a83b", GLASS = "rgba(99, 199, 230, .85)", PAINT = "#e9eef3",
       FOG = "#8c99aa", KERB = "#2e3947";
-  var sense = { data: null, win: 30, showCar: true, lastT: null, dragging: false };
+  var sense = { data: null, win: 30, showCar: true, lastT: null, dragging: false, hud: "sense" };
+  var BRAKE = "#e5534b";
 
   function lowerBound(arr, x) {
     var lo = 0, hi = arr.length;
@@ -459,6 +463,7 @@
     sense.data = null;
     sense.lastT = null;
     $("sensors").hidden = true;
+    $("hud").querySelector(".gball").title = "G-force (car's sensor)";
     if (!ev.sense) return;
     fetch(COPIES + ev.sense, { cache: "force-cache" })
       .then(function (r) { return r.ok ? r.json() : null; })
@@ -470,7 +475,11 @@
           ? "Lined up with the car's own accelerometer, clip by clip."
           : "Lined up by the clocks only (too little driving to compare).";
         renderSenseMarks(ev, d.marks || []);
+        renderBumps(ev, d.bumps || []);
+        seekSenseMarks(ev, d);
+        senseOnMap();
         $("sensors").hidden = false;
+        state.telIdx = -1;
         drawSense(video.currentTime || 0, true);
       })
       .catch(function () {});
@@ -484,14 +493,83 @@
     box.appendChild(el("span", null, "Marked with the joystick:"));
     marks.forEach(function (t) {
       var d = wallClock(ev, t);
-      var b = el("button", "text", d ? timeOf(d, true) : mmss(t));
+      var b = el("button", "text");
       b.type = "button";
-      b.addEventListener("click", function () {
-        video.currentTime = Math.max(0, t - 5);
-        video.play().catch(function () {});
-      });
+      b.appendChild(el("b", null, "\u25cf "));
+      b.appendChild(document.createTextNode(d ? timeOf(d, true) : mmss(t)));
+      b.addEventListener("click", function () { jumpTo(t, 5); });
       box.appendChild(b);
     });
+  }
+
+  function jumpTo(t, lead) {
+    video.currentTime = Math.max(0, t - lead);
+    video.play().catch(function () {});
+  }
+
+  // The drive's biggest jolts (from the builder), biggest first.
+  function renderBumps(ev, bumps) {
+    var box = $("sense-bumps");
+    box.textContent = "";
+    box.hidden = !bumps.length;
+    if (!bumps.length) return;
+    box.appendChild(el("span", null, "Biggest bumps:"));
+    bumps.forEach(function (bump) {
+      var d = wallClock(ev, bump.t);
+      var b = el("button", "text");
+      b.type = "button";
+      b.appendChild(el("b", null, bump.g.toFixed(2) + " g"));
+      b.appendChild(document.createTextNode(
+        (bump.mph != null ? " at " + bump.mph + " mph" : "") + ", " + (d ? timeOf(d, false) : mmss(bump.t))));
+      b.title = "Jump to 3 seconds before";
+      b.addEventListener("click", function () { jumpTo(bump.t, 3); });
+      box.appendChild(b);
+    });
+  }
+
+  // Joystick marks and bumps on the main seek bar too.
+  function seekSenseMarks(ev, d) {
+    var marks = $("marks"), dur = ev.duration || 1;
+    Array.prototype.slice.call(marks.querySelectorAll(".joy, .bump")).forEach(function (m) { m.remove(); });
+    (d.bumps || []).forEach(function (b) {
+      var i = el("i", "bump");
+      i.style.left = (b.t / dur * 100) + "%";
+      marks.appendChild(i);
+    });
+    (d.marks || []).forEach(function (t) {
+      var i = el("i", "joy");
+      i.style.left = (t / dur * 100) + "%";
+      marks.appendChild(i);
+    });
+  }
+
+  // Bumps on the route map, once both the map and the sensor data are in.
+  function senseOnMap() {
+    var d = sense.data, layers = state.layers;
+    if (!d || !layers || !layers.group || layers.bumps || !state.tel) return;
+    layers.bumps = true;
+    (d.bumps || []).forEach(function (b) {
+      if (b.lat == null) return;
+      L.circleMarker([b.lat, b.lon], { radius: 5 + Math.min(4, (b.g - 0.3) * 10), color: "#1b222c",
+        weight: 1.5, fillColor: BRAKE, fillOpacity: .95 })
+        .bindTooltip("Bump " + b.g.toFixed(2) + " g" + (b.mph != null ? " at " + b.mph + " mph" : ""))
+        .on("click", function () { jumpTo(b.t, 3); })
+        .addTo(layers.group);
+    });
+    if (layers.pos) layers.pos.bringToFront();
+  }
+
+  // The g-ball over the video: Sense HAT (default when there is one) or car.
+  function hudFromSense(t) {
+    if (!sense.data || sense.hud !== "sense") return false;
+    var i = senseAt(t);
+    if (i < 0) return false;     // no Sense HAT reading here: the car's sensor
+    var x = Math.max(-1, Math.min(1, sense.data.cg[i] / G_RANGE));
+    var y = Math.max(-1, Math.min(1, sense.data.lg[i] / G_RANGE));
+    var dot = $("hud-g");
+    dot.setAttribute("cx", String(20 + x * 16));
+    dot.setAttribute("cy", String(20 + y * 16));
+    return true;
   }
 
   function fitCanvas(c) {
@@ -516,6 +594,7 @@
     if (!sense.data || $("sensors").hidden) return;
     if (!force && sense.lastT !== null && Math.abs(sense.lastT - t) < 0.02) return;
     sense.lastT = t;
+    hudFromSense(t);
     drawChart(t);
     drawGG(t);
     readout(t);
@@ -594,6 +673,16 @@
         trace(tel.t, tel[lane.car], lane.carSign, GLASS, [4, 3], 1.2);
       }
       trace(d.t, d[lane.key], 1, SODIUM, [], 1.7);
+      if (lane.key === "vg") {
+        ctx.fillStyle = BRAKE;
+        (d.bumps || []).forEach(function (b) {
+          if (b.t < t0 || b.t > t1) return;
+          var x = xOf(b.t);
+          ctx.beginPath();
+          ctx.moveTo(x - 5, top + laneH - 3); ctx.lineTo(x + 5, top + laneH - 3); ctx.lineTo(x, top + laneH - 11);
+          ctx.fill();
+        });
+      }
       ctx.restore();
       // lane label and its scale, on a backing so traces don't run through them
       var label = lane.name + "  ", note = lane.note;
@@ -731,6 +820,7 @@
     if (!map) return;
     state.layers.group.clearLayers();
     state.layers.pos = null;
+    state.layers.bumps = false;
     setTimeout(function () {
       map.invalidateSize();
       if (!ev.has_telemetry && hasPlace) {
@@ -899,6 +989,18 @@
         o.setAttribute("aria-pressed", String(o === b));
       });
       sense.win = +b.dataset.win;
+      drawSense(video.currentTime || 0, true);
+    });
+  });
+  document.querySelectorAll("#sense-hud button").forEach(function (b) {
+    b.addEventListener("click", function () {
+      document.querySelectorAll("#sense-hud button").forEach(function (o) {
+        o.setAttribute("aria-pressed", String(o === b));
+      });
+      sense.hud = b.dataset.src;
+      $("hud").querySelector(".gball").title = sense.hud === "sense" ? "G-force (Sense HAT)" : "G-force (car's sensor)";
+      state.telIdx = -1;
+      update();
       drawSense(video.currentTime || 0, true);
     });
   });

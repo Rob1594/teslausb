@@ -99,6 +99,11 @@
             <button type="button" class="key car" id="sense-car" aria-pressed="true"
                     title="Show Tesla's own accelerometer for comparison">Car's sensor</button>
           </div>
+          <div class="cluster" id="sense-hud" role="group" aria-label="G-ball on the video uses">
+            <span class="lbl">Video g-ball</span>
+            <button type="button" data-src="sense" aria-pressed="true">Sense HAT</button>
+            <button type="button" data-src="car" aria-pressed="false">Car</button>
+          </div>
           <div class="cluster" id="sense-window" role="group" aria-label="Time shown">
             <button type="button" data-win="10" aria-pressed="false">10 s</button>
             <button type="button" data-win="30" aria-pressed="true">30 s</button>
@@ -120,7 +125,8 @@
         <canvas id="sense-chart" role="img"
                 aria-label="Sense HAT readings around the current moment. Click or drag to move through the video."></canvas>
       </div>
-      <div class="sense-marks" id="sense-marks" hidden></div>
+      <div class="jumps" id="sense-bumps" hidden></div>
+      <div class="jumps" id="sense-marks" hidden></div>
     </section>
     <section class="trip" id="trip" hidden aria-label="Drive">
       <div class="map" id="map"></div>

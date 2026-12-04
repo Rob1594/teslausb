@@ -47,7 +47,12 @@ the footage, on the video's own clock. The viewer shows it under the video:
 forward and sideways g, bumps and turn rate as a strip chart centred on the
 current moment (10 s, 30 s or 2 min wide; click to jump, drag to scrub), a
 g-g ball with a 3-second trail, joystick marks you can jump to, and Tesla's
-own accelerometer dashed alongside for comparison.
+own accelerometer dashed alongside for comparison. The drive's ten biggest
+bumps (the largest up-and-down jolts, at least 10 s apart; a single wild
+reading doesn't count) are listed with their speed and time, and marked on
+the route map, the chart and the seek bar along with the joystick marks.
+The g-ball over the video uses the Sense HAT by default (it reads more often
+than Tesla's telemetry), or the car's sensor.
 
 Tesla names each clip after the second it starts, so a clip's footage can
 be up to a second off its name. The builder lines the two sensors up by

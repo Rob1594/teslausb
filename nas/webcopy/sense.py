@@ -21,13 +21,17 @@ import time
 
 import trips as trips_mod
 
-SENSE_VERSION = 2
+SENSE_VERSION = 3
 GRID = 0.05            # s, resolution of the alignment search
 SMOOTH = 0.3           # s, moving average applied before correlating
 COARSE_SPAN = 8.0      # s, whole-copy search either side of the clocks
 PIECE_SPAN = 1.2       # s, per-clip search either side of the whole-copy shift
 MIN_CORR = 0.6
 MIN_PAIRS = 80
+BUMP_WINDOW = 0.25     # s either side: a bump is up-and-down within this
+BUMP_MIN = 0.4         # g, peak to peak, to count as a bump
+BUMP_APART = 10.0      # s between listed bumps
+BUMPS_KEPT = 10
 
 
 def _f(v):
@@ -258,10 +262,51 @@ def sense_track(timeline, tel, sources):
     if len(cols["t"]) < MIN_PAIRS:
         return None
     cols["marks"] = marks
+    cols["bumps"] = find_bumps(cols, tel)
     cols["sync"] = {"synced": synced, "shift": round(shift, 2),
                     "corr": None if corr is None else round(corr, 2),
                     "clips": shifts}
     return cols
+
+
+def find_bumps(cols, tel=None):
+    """The biggest jolts in the drive: [{t, g, mph, lat, lon}], biggest
+    first. Ranked by the vertical g's swing (peak to peak) within half a
+    second, which a real bump has and a single glitchy reading doesn't;
+    g is the largest vertical g in that window."""
+    t, vg = cols["t"], cols["vg"]
+    swing = []
+    lo = hi = 0
+    for i in range(len(t)):
+        while t[lo] < t[i] - BUMP_WINDOW:
+            lo += 1
+        while hi + 1 < len(t) and t[hi + 1] <= t[i] + BUMP_WINDOW:
+            hi += 1
+        if hi - lo >= 2:
+            win = vg[lo:hi + 1]
+            mid = sorted(win)[len(win) // 2]
+            # a jolt moves at least two readings; one wild reading is a glitch
+            if sum(1 for v in win if abs(v - mid) > 0.12) >= 2:
+                swing.append((max(win) - min(win), i, max(abs(v) for v in win)))
+    swing.sort(reverse=True)
+    picked = []
+    for size, i, peak in swing:
+        if size < BUMP_MIN or len(picked) >= BUMPS_KEPT:
+            break
+        if all(abs(t[i] - t[j]) >= BUMP_APART for _, j, _ in picked):
+            picked.append((size, i, peak))
+    out = []
+    for size, i, peak in picked:
+        b = {"t": t[i], "g": round(peak, 2), "swing": round(size, 2)}
+        if tel and tel.get("t"):
+            k = bisect.bisect_left(tel["t"], t[i])
+            k = min(k, len(tel["t"]) - 1)
+            if abs(tel["t"][k] - t[i]) <= 1.0:
+                b["mph"] = round(tel["spd"][k] * 2.23694)
+                if tel.get("lat") and tel["lat"][k] is not None:
+                    b["lat"], b["lon"] = tel["lat"][k], tel["lon"][k]
+        out.append(b)
+    return out
 
 
 def overlapping(trips, start, end):

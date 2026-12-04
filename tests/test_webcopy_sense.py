@@ -143,3 +143,19 @@ def test_zone_ok(monkeypatch, tmp_path):
     assert sense.zone_ok()
     monkeypatch.setenv("TZ", "Nowhere/Made_Up_City")
     assert not sense.zone_ok()
+
+
+def test_bumps_are_real_jolts_biggest_first():
+    t = [i / 12.0 for i in range(12 * 120)]
+    vg = [0.02 * math.sin(x * 7) for x in t]
+    for at, size in ((30.0, 0.5), (31.0, 0.3), (80.0, 0.35)):     # 31 s is too close to 30
+        k = int(at * 12)
+        vg[k - 1], vg[k], vg[k + 1] = -size * 0.6, size, -size * 0.5
+    vg[int(100 * 12)] = 0.9            # one glitchy reading: no up-and-down around it
+    vg[int(100 * 12) + 1] = 0.0
+    tel = {"t": [x * 0.25 for x in range(480)], "spd": [13.4] * 480,
+           "lat": [40.0] * 480, "lon": [-75.0] * 480}
+    bumps = sense.find_bumps({"t": t, "vg": vg}, tel)
+    assert [round(b["t"]) for b in bumps[:2]] == [30, 80]
+    assert bumps[0]["g"] == pytest.approx(0.5, abs=0.01) and bumps[0]["mph"] == 30
+    assert all(abs(b["t"] - 31) > 0.5 for b in bumps)

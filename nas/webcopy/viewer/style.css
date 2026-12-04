@@ -302,9 +302,17 @@ a { color: var(--glass); }
   display: block; width: 100%; height: 252px; border-radius: 6px;
   background: var(--shoulder); cursor: ew-resize; touch-action: pan-y;
 }
-.sense-marks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
-.sense-marks span { color: var(--fog); font-size: 13px; margin-right: 4px; }
-.sense-marks button { padding: 4px 10px; font-size: 13px; }
+.cluster .lbl { align-self: center; color: var(--fog); font-size: 13px; margin-right: 4px; }
+.jumps { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
+.jumps > span { color: var(--fog); font-size: 13px; margin-right: 4px; }
+.jumps button { padding: 4px 10px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.jumps button b { font-weight: 600; }
+#sense-bumps button b { color: #f0857f; }
+#sense-marks button b { color: var(--sodium); }
+.marks i.joy { background: var(--sodium); top: 0; height: 12px; width: 3px; }
+.marks i.bump {
+  background: var(--brake); top: 14px; width: 5px; height: 5px; margin-left: -2px; border-radius: 50%;
+}
 
 /* ------------------------------------------------------------ trip */
 .trip {
