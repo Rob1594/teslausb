@@ -609,7 +609,9 @@
     function put(id, text, note) {
       var dd = $(id);
       dd.textContent = text;
-      if (note) dd.appendChild(el("small", null, note));
+      // Always a note line (blank when there's nothing to say), so the
+      // readout keeps its height as the notes come and go.
+      dd.appendChild(el("small", null, note || "\u00a0"));
     }
     if (i < 0) {
       ["sr-lg", "sr-cg", "sr-vg", "sr-yaw"].forEach(function (id) { put(id, "–"); });

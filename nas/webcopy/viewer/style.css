@@ -297,7 +297,10 @@ a { color: var(--glass); }
   margin: 1px 0 0; font: 600 16px/1.15 var(--sign); font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.readout dd small { display: block; font: 12px/1.3 var(--text); color: var(--fog); min-height: 1.3em; }
+.readout dd small {
+  display: block; height: 1.3em; font: 12px/1.3 var(--text); color: var(--fog);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 #sense-chart {
   display: block; width: 100%; height: 252px; border-radius: 6px;
   background: var(--shoulder); cursor: ew-resize; touch-action: pan-y;
