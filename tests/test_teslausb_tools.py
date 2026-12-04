@@ -202,3 +202,17 @@ def test_service_state_parsing(tmp_path, monkeypatch):
     assert mod.service_state("x") == {"active": "inactive", "enabled": "not-installed"}
     replies.update({"is-active": "active\n", "is-enabled": "enabled\n"})
     assert mod.service_state("x") == {"active": "active", "enabled": "enabled"}
+
+
+def test_install_tree_installs_scripts_the_new_version_adds(tt):
+    src = tt._tmp / "src"
+    (src / "run").mkdir(parents=True)
+    (src / "run" / "teslausb-tools").write_text(
+        'X = 1\nNEW_BIN_SCRIPTS = ("gps-logger",\n                   "brand-new-tool")\n')
+    (src / "run" / "brand-new-tool").write_text("new tool")
+    (src / "run" / "some-upstream-tool").write_text("x")
+    bin_dir = tt._tmp / "bin"
+    bin_dir.mkdir()
+    tt.install_tree(str(src), str(bin_dir), str(tt._tmp / "nowww"))
+    assert (bin_dir / "brand-new-tool").read_text() == "new tool"
+    assert not (bin_dir / "some-upstream-tool").exists()

@@ -154,10 +154,25 @@ def set_update(state, **kw):
     write_json(UPDATE_STATUS, d)
 
 
+def new_bin_scripts(src):
+    """NEW_BIN_SCRIPTS as the downloaded version lists it, so an update that
+    adds a script installs it the first time, not on the update after."""
+    names = set(NEW_BIN_SCRIPTS)
+    try:
+        with open(os.path.join(src, "run", "teslausb-tools")) as f:
+            m = re.search(r"^NEW_BIN_SCRIPTS = \(([^)]*)\)", f.read(), re.M)
+        if m:
+            names.update(re.findall(r'"([A-Za-z0-9_.-]+)"', m.group(1)))
+    except (IOError, OSError):
+        pass
+    return names
+
+
 def install_tree(src, bin_dir=BIN_DIR, www_dir=WWW_DIR, archive_system=None):
     """Copy a checked-out repo's scripts and web UI into place. Only scripts
     already installed (or new fork scripts) are copied, like dev-deploy."""
     installed = set(os.listdir(bin_dir)) if os.path.isdir(bin_dir) else set()
+    new_scripts = new_bin_scripts(src)
     copied = []
     candidates = [p for p in glob.glob(os.path.join(src, "run", "*")) if os.path.isfile(p)]
     if archive_system:
@@ -167,7 +182,7 @@ def install_tree(src, bin_dir=BIN_DIR, www_dir=WWW_DIR, archive_system=None):
         name = os.path.basename(path)
         if name == "verify-and-configure-archive.sh":
             continue
-        if name in installed or name in NEW_BIN_SCRIPTS:
+        if name in installed or name in new_scripts:
             dest = os.path.join(bin_dir, name)
             shutil.copyfile(path, dest + ".new")
             os.chmod(dest + ".new", 0o755)
