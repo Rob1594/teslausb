@@ -136,3 +136,10 @@ def test_lateral_sign_from_gps_course():
     right = [(T0 + i * 0.1, 0.0, -0.3 * math.sin((T0 + i * 0.1) / 6.0)) for i in range(3000)]
     assert trips.lateral_sign(rows, right) == 1                       # + left: fine
     assert trips.lateral_sign(rows, [(t, a, -b) for t, a, b in right]) == -1   # swapped
+
+
+def test_zone_ok(monkeypatch, tmp_path):
+    monkeypatch.setenv("TZ", "UTC")
+    assert sense.zone_ok()
+    monkeypatch.setenv("TZ", "Nowhere/Made_Up_City")
+    assert not sense.zone_ok()

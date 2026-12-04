@@ -54,6 +54,11 @@ be up to a second off its name. The builder lines the two sensors up by
 cross-correlating their forward g, first for the whole copy and then clip
 by clip, which gets each clip to about a tenth of a second.
 
+Tesla names clips in local time, so the builder needs the car's time zone:
+`TZ` in `compose.yaml`, with `tzdata` installed (the compose file does both).
+Without the zone data the builder skips the Sense HAT step and says so in its
+status rather than lining things up hours off.
+
 Left and right: Sense HAT logs written before the logger's fix for the
 accelerometer's mirrored axes have them swapped. `trips.lateral_sign` checks
 each log against the GPS course and corrects it, so old and new logs agree.

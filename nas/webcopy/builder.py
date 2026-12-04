@@ -852,6 +852,10 @@ class Builder(object):
     def add_sense(self, cids):
         """sense.json for copies that overlap a trip with a Sense HAT log.
         Redone when the copy or one of its trips changes."""
+        if not sense_mod.zone_ok():
+            self.note_error("sense", "no time zone data for TZ=%s (install tzdata); "
+                            "Sense HAT data can't be lined up" % os.environ.get("TZ"))
+            return
         index = load_json(os.path.join(self.output, "trips.json"), {})
         trips = index.get("trips") or []
         for cid in cids:

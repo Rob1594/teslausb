@@ -16,11 +16,12 @@ of both sensors is cross-correlated: once for the whole copy, then per clip
 import bisect
 import csv
 import math
+import os
 import time
 
 import trips as trips_mod
 
-SENSE_VERSION = 1
+SENSE_VERSION = 2
 GRID = 0.05            # s, resolution of the alignment search
 SMOOTH = 0.3           # s, moving average applied before correlating
 COARSE_SPAN = 8.0      # s, whole-copy search either side of the clocks
@@ -72,6 +73,15 @@ def yaw_rates(rows):
     yaw = [r[4][0] * up[0] + r[4][1] * up[1] + r[4][2] * up[2] for r in rows]
     med = sorted(yaw)[len(yaw) // 2]
     return [y - med for y in yaw]
+
+
+def zone_ok():
+    """False when TZ names a zone the system has no data for: the C library
+    then quietly uses UTC and every clip would be hours off."""
+    tz = os.environ.get("TZ", "")
+    if not tz or tz.startswith(":") or tz.upper() in ("UTC", "GMT", "UTC0") or "/" not in tz:
+        return True
+    return os.path.exists(os.path.join("/usr/share/zoneinfo", tz))
 
 
 def local_epoch(text):
