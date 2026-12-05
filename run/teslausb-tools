@@ -236,7 +236,9 @@ def do_update():
             for key in keys:
                 if service_state(SERVICES[key])["active"] == "active":
                     run(["systemctl", "restart", SERVICES[key]], 60)
-            run(["sync"], 30)
+            # only the root filesystem: a plain sync also waits for the archive
+            # share to flush over Wi-Fi, which can take minutes mid-archive
+            run(["sync", "-f", "/"], 30)
             run(["mount", "-o", "remount,ro", "/"], 30)
             run(["mount", "-o", "remount,ro", "/teslausb"], 30)
         shutil.rmtree(WORK_DIR, ignore_errors=True)
