@@ -745,6 +745,11 @@ function archive_clips () {
     return
   fi
 
+  # Drive logs first: they're small, and the trips show up on the server
+  # even when leaving cuts the clip archive short. (Again at the end, for a
+  # drive that finished while the clips were copying.)
+  archive_gps_logs
+
   if ! has_cam_disk
   then
     log "Skipping archiving (no cam disk)"
@@ -917,6 +922,22 @@ function wifichecker {
   }
 }
 
+# Wi-Fi power saving makes archiving slower and the link flakier, and the
+# Pi is on USB power from the car anyway. WIFI_POWERSAVE=on keeps it.
+function wifi_power_save () {
+  if [ "${WIFI_POWERSAVE:-off}" = "on" ] || ! command -v iw > /dev/null
+  then
+    return 0
+  fi
+  if iw dev wlan0 get power_save 2> /dev/null | grep -q ": on"
+  then
+    if iw dev wlan0 set power_save off 2> /dev/null
+    then
+      log "turned off Wi-Fi power saving"
+    fi
+  fi
+}
+
 function set_sys_param() {
   local -r parampath="$1"
   local -r var="$2"
@@ -965,9 +986,13 @@ fi
 
 connect_usb_drives_to_host
 
+wifi_power_save
+
 if archive_is_reachable
 then
   fastblink
+
+  wifi_power_save
 
   set_time
 
@@ -991,6 +1016,8 @@ do
   wait_for_archive_to_be_reachable
 
   fastblink
+
+  wifi_power_save
 
   set_time
 

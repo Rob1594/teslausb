@@ -532,6 +532,10 @@ export TEMPERATURE_POSTARCHIVE=true
 #export SENSE_HAT=true
 #export SENSE_LED_ROTATION=0
 
+# Wi-Fi power saving is turned off while the Pi archives (it slows the copy).
+# Set this to keep it on.
+#export WIFI_POWERSAVE=on
+
 # Upload drive logs on the road. With NetBird (or another VPN) connecting the
 # Pi to the archive server, the GPS and Sense HAT logs of each drive go up as
 # soon as the Pi is on any network with internet, e.g. a phone hotspot. Only
