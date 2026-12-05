@@ -21,6 +21,7 @@ body and the X-Requested-With: teslausb header, like the Wi-Fi settings.
 Must run as root. Python 3.5+.
 """
 
+import filecmp
 import glob
 import io
 import json
@@ -184,6 +185,10 @@ def install_tree(src, bin_dir=BIN_DIR, www_dir=WWW_DIR, archive_system=None):
             continue
         if name in installed or name in new_scripts:
             dest = os.path.join(bin_dir, name)
+            # Leave unchanged scripts alone: replacing one that's running
+            # (archiveloop) keeps the old file open and / can't go read-only.
+            if os.path.exists(dest) and filecmp.cmp(path, dest, shallow=False):
+                continue
             shutil.copyfile(path, dest + ".new")
             os.chmod(dest + ".new", 0o755)
             os.rename(dest + ".new", dest)

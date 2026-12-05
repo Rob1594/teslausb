@@ -216,3 +216,18 @@ def test_install_tree_installs_scripts_the_new_version_adds(tt):
     tt.install_tree(str(src), str(bin_dir), str(tt._tmp / "nowww"))
     assert (bin_dir / "brand-new-tool").read_text() == "new tool"
     assert not (bin_dir / "some-upstream-tool").exists()
+
+
+def test_install_tree_leaves_unchanged_scripts_alone(tt):
+    src = tt._tmp / "src2"
+    (src / "run").mkdir(parents=True)
+    (src / "run" / "archiveloop").write_text("same")
+    (src / "run" / "gps-logger").write_text("new")
+    bin_dir = tt._tmp / "bin2"
+    bin_dir.mkdir()
+    (bin_dir / "archiveloop").write_text("same")
+    (bin_dir / "gps-logger").write_text("old")
+    before = os.stat(str(bin_dir / "archiveloop")).st_ino
+    copied = tt.install_tree(str(src), str(bin_dir), str(tt._tmp / "nowww"))
+    assert copied == ["gps-logger"]
+    assert os.stat(str(bin_dir / "archiveloop")).st_ino == before
