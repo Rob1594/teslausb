@@ -312,3 +312,16 @@ def test_coasting_to_a_light_is_not_a_stop():
     rows = [(1000.0 + i * 0.1, LAT0, LON0, max(0.0, 65.0 - i * 0.04), None, None)
             for i in range(1800)]          # 65 to 0 over ~16 s
     assert trips.stops(rows) == []
+
+
+def test_imu_log_found_when_its_name_is_a_little_later(tmp_path):
+    gps = tmp_path / "drive-20261205-023827.csv"
+    gps.write_text("x")
+    late = tmp_path / "drive-20261205-023848-imu.csv"
+    late.write_text("x")
+    (tmp_path / "drive-20261205-030000-imu.csv").write_text("x")    # another drive
+    assert trips.imu_path(str(gps)) == str(late)
+    same = tmp_path / "drive-20261205-023827-imu.csv"
+    same.write_text("x")
+    assert trips.imu_path(str(gps)) == str(same)
+    assert trips.imu_path(str(tmp_path / "drive-20261205-050000.csv")).endswith("050000-imu.csv")

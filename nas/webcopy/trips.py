@@ -13,6 +13,7 @@ viewer's nginx proxies to.
 """
 
 import bisect
+import calendar
 import csv
 import glob
 import json
@@ -503,10 +504,38 @@ def stops(rows, imu=None, from_mph=60):
     return out
 
 
+IMU_NAME_SLACK = 120   # s between a GPS log's name and its IMU log's
+
+
+def imu_path(path):
+    """The Sense HAT log for a GPS log: drive-<stamp>-imu.csv with the same
+    stamp, or failing that one started within IMU_NAME_SLACK seconds of it
+    (the two loggers can start a drive's files a little apart)."""
+    same = path[:-len(".csv")] + "-imu.csv"
+    if os.path.exists(same):
+        return same
+    m = re.match(r"^drive-(\d{8}-\d{6})\.csv$", os.path.basename(path))
+    if not m:
+        return same
+    try:
+        mine = calendar.timegm(time.strptime(m.group(1), "%Y%m%d-%H%M%S"))
+    except ValueError:
+        return same
+    best = None
+    for cand in glob.glob(os.path.join(os.path.dirname(path), "drive-*-imu.csv")):
+        c = re.match(r"^drive-(\d{8}-\d{6})-imu\.csv$", os.path.basename(cand))
+        if not c:
+            continue
+        gap = abs(calendar.timegm(time.strptime(c.group(1), "%Y%m%d-%H%M%S")) - mine)
+        if gap <= IMU_NAME_SLACK and (best is None or gap < best[0]):
+            best = (gap, cand)
+    return best[1] if best else same
+
+
 def _signature(path):
     st = os.stat(path)
     sig = "%d:%d:%d" % (st.st_size, int(st.st_mtime), TRIPS_VERSION)
-    imu = path[:-len(".csv")] + "-imu.csv"
+    imu = imu_path(path)
     if os.path.exists(imu):
         st = os.stat(imu)
         sig += ":imu%d:%d" % (st.st_size, int(st.st_mtime))
@@ -585,7 +614,7 @@ class TripIndex(object):
         if info["distance_m"] < MIN_TRIP_M:
             info["skip"] = "too short"
             return info
-        imu = read_imu(path[:-len(".csv")] + "-imu.csv")
+        imu = read_imu(imu_path(path))
         g = raw = None
         if imu:
             offset = pi_offset(rows)

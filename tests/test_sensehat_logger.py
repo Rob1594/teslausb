@@ -245,6 +245,24 @@ def test_logger_follows_gps_drive_name(sh):
     assert os.listdir(str(sh._tmp / "GPSLogs")) == ["drive-20261129-170000-imu.csv"]
 
 
+def test_drive_started_without_gps_takes_the_gps_name_later(sh):
+    logger = sh.Logger(FakeHat())
+    import time as _t
+    now = _t.time()
+    logger.gps = {"time": now, "present": True, "fix": True, "logging": True,
+                  "mph": 30.0, "drive": None}
+    logger.update_drive(now)                 # no GPS file yet: its own name
+    first = logger.drive["path"]
+    logger.drive["handle"].write("x\n")
+    logger.gps["drive"] = "drive-20261205-023827.csv.part"
+    logger.update_drive(now + 1)
+    assert os.path.basename(logger.drive["path"]) == "drive-20261205-023827-imu.csv.part"
+    assert not os.path.exists(first)
+    logger.gps["logging"] = False
+    logger.update_drive(now + 2)
+    assert "drive-20261205-023827-imu.csv" in os.listdir(str(sh._tmp / "GPSLogs"))
+
+
 def test_joystick_marks_and_modes(sh):
     hat = FakeHat()
     logger = sh.Logger(hat)

@@ -879,7 +879,7 @@ class Builder(object):
                     for t in found:
                         path = os.path.join(self.source, t["log"])
                         sources.append((trips_mod.read_log(path),
-                                        sense_mod.read_imu_rows(path[:-len(".csv")] + "-imu.csv")))
+                                        sense_mod.read_imu_rows(trips_mod.imu_path(path))))
                     cols = sense_mod.sense_track(meta["timeline"], tel, sources)
                 if cols:
                     write_json(os.path.join(dest, "sense.json"), cols)

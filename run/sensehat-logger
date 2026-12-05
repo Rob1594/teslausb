@@ -704,6 +704,23 @@ class Logger(object):
             self.open_drive(now, gps_drive)
         elif not want and self.drive is not None:
             self.close_drive(now)
+        elif self.drive is not None and gps_drive:
+            self.follow_gps_name(gps_drive)
+
+    def follow_gps_name(self, gps_drive):
+        """A drive opened before the GPS had one (no fix yet) is named after
+        the GPS log once it appears, so the server pairs the two."""
+        base = gps_drive.replace(".csv.part", "").replace(".csv", "")
+        want = os.path.join(LOG_DIR, base + "-imu.csv.part")
+        path = self.drive["path"]
+        if path == want or os.path.exists(want) or os.path.exists(want[:-len(".part")]):
+            return
+        try:
+            os.rename(path, want)     # the open handle keeps writing to it
+        except OSError:
+            return
+        self.drive["path"] = want
+        log("drive renamed to match the GPS log: %s" % os.path.basename(want))
 
     def open_drive(self, now, gps_drive):
         if not os.path.isdir(LOG_DIR):
