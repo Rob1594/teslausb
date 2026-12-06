@@ -535,6 +535,10 @@ export TEMPERATURE_POSTARCHIVE=true
 # Wi-Fi power saving is turned off while the Pi archives (it slows the copy).
 # Set this to keep it on.
 #export WIFI_POWERSAVE=on
+# Before archiving, move from a 2.4 GHz network to a saved 5 GHz one in
+# range (at least WIFI_5GHZ_MIN_SIGNAL dBm); it's usually much faster.
+#export WIFI_PREFER_5GHZ=false
+#export WIFI_5GHZ_MIN_SIGNAL=-75
 
 # Upload drive logs on the road. With NetBird (or another VPN) connecting the
 # Pi to the archive server, the GPS and Sense HAT logs of each drive go up as

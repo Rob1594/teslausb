@@ -938,6 +938,76 @@ function wifi_power_save () {
   fi
 }
 
+# wpa_supplicant stays on whatever network it joined first, and pulling in
+# to the driveway that's often a 2.4 GHz one (it reaches further) though a
+# saved 5 GHz network is in range and several times faster. Before
+# archiving, move to the strongest saved 5 GHz network if it's good enough
+# (WIFI_5GHZ_MIN_SIGNAL, -75 dBm), and go back if the archive isn't
+# reachable from there. WIFI_PREFER_5GHZ=false turns this off.
+function prefer_5ghz () {
+  if [ "${WIFI_PREFER_5GHZ:-true}" != "true" ] || ! command -v wpa_cli > /dev/null
+  then
+    return 0
+  fi
+  local wpa=(wpa_cli -i wlan0)
+  local freq
+  freq=$("${wpa[@]}" status 2> /dev/null | sed -n 's/^freq=//p')
+  if [ -z "$freq" ] || [ "$freq" -ge 4900 ]
+  then
+    return 0
+  fi
+  "${wpa[@]}" scan > /dev/null 2>&1 || return 0
+  sleep 8
+  local saved best_id="" best_sig=-999 best_ssid="" f sig ssid id
+  saved=$("${wpa[@]}" list_networks 2> /dev/null | tail -n +2)
+  while IFS=$'\t' read -r _ f sig _ ssid
+  do
+    [[ "$f" =~ ^[0-9]+$ ]] && [ "$f" -ge 4900 ] || continue
+    [[ "$sig" =~ ^-?[0-9]+$ ]] && [ "$sig" -ge "${WIFI_5GHZ_MIN_SIGNAL:--75}" ] || continue
+    id=$(awk -F '\t' -v s="$ssid" '$2 == s { print $1; exit }' <<< "$saved")
+    if [ -n "$id" ] && [ "$sig" -gt "$best_sig" ]
+    then
+      best_id=$id best_sig=$sig best_ssid=$ssid
+    fi
+  done < <("${wpa[@]}" scan_results 2> /dev/null | tail -n +2)
+  if [ -z "$best_id" ]
+  then
+    return 0
+  fi
+  local was
+  was=$("${wpa[@]}" status 2> /dev/null | sed -n 's/^id=//p')
+  log "moving Wi-Fi to 5 GHz: $best_ssid ($best_sig dBm, was $((freq / 1000)).$((freq % 1000 / 100)) GHz)"
+  "${wpa[@]}" select_network "$best_id" > /dev/null 2>&1 || return 0
+  local ok=false i
+  for i in $(seq 1 20)
+  do
+    sleep 3
+    if "${wpa[@]}" status 2> /dev/null | grep -q '^wpa_state=COMPLETED' &&
+       ip -4 addr show wlan0 2> /dev/null | grep -q 'inet ' &&
+       archive_is_reachable
+    then
+      ok=true
+      break
+    fi
+  done
+  # every network enabled again, as fallbacks for the next time
+  "${wpa[@]}" enable_network all > /dev/null 2>&1 || true
+  if [ "$ok" = true ]
+  then
+    log "on 5 GHz now"
+  else
+    log "archive not reachable on 5 GHz, going back"
+    if [ -n "$was" ]
+    then
+      "${wpa[@]}" select_network "$was" > /dev/null 2>&1 || true
+      sleep 15
+      "${wpa[@]}" enable_network all > /dev/null 2>&1 || true
+    else
+      "${wpa[@]}" reassociate > /dev/null 2>&1 || true
+    fi
+  fi
+}
+
 function set_sys_param() {
   local -r parampath="$1"
   local -r var="$2"
@@ -993,6 +1063,7 @@ then
   fastblink
 
   wifi_power_save
+  prefer_5ghz
 
   set_time
 
@@ -1018,6 +1089,7 @@ do
   fastblink
 
   wifi_power_save
+  prefer_5ghz
 
   set_time
 
