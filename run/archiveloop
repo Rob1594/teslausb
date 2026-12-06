@@ -107,8 +107,27 @@ function timestamp () {
   done
 }
 
+# A loop device for the image that nothing has mounted is left over from an
+# archiveloop that was stopped mid-fsck; it makes every later mount of the
+# image fail ("overlapping loop device exists"), so archiveloop would
+# restart forever. Let go of those first.
+function release_stale_loops () {
+  local image="$1" dev
+  for dev in $(losetup -j "$image" 2> /dev/null | cut -d: -f1)
+  do
+    if ! grep -q "^${dev}[p ]" /proc/mounts
+    then
+      if losetup -d "$dev" 2> /dev/null
+      then
+        log "released stale $dev for $image"
+      fi
+    fi
+  done
+}
+
 function fix_errors_in_image () {
   local image="$1"
+  release_stale_loops "$image"
   log "Running fsck on $image..."
   loopback=$(losetup_find_show -P "$image")
   # Use -p repair arg. It works with vfat and exfat.
