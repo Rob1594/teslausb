@@ -23,7 +23,7 @@ import re
 import threading
 import time
 
-TRIPS_VERSION = 6
+TRIPS_VERSION = 7
 STEP = 1.0                 # seconds between route samples
 MPS_PER_MPH = 0.44704
 IDLE_MPH = 2.0             # below this counts as stopped (gps-logger's own)
@@ -409,6 +409,10 @@ def _launch_start(rows, i_still, raw):
     return t_still, "gps"
 
 
+GAP_SECS = 0.5      # a launch ends at a gap this long in the fixes
+STALL_SECS = 1.0    # no 0-X times once the speed stopped climbing this long
+
+
 def launches(rows, imu=None, raw=None):
     out = []
     i = 0
@@ -420,14 +424,16 @@ def launches(rows, imu=None, raw=None):
         # rows[i] is the last standstill fix before moving off
         t0, timing = _launch_start(rows, i, raw)
         times, peak, dist = {}, 0.0, 0.0
+        peak_at = t0
+        stalled = False
         quarter = rollout = None
         glitch = False
         j = i + 1
         while j < n:
             a, b = rows[j - 1], rows[j]
             dt = b[0] - a[0]
-            if dt <= 0 or dt > 1.0:
-                break
+            if dt <= 0 or dt > GAP_SECS:
+                break                       # missing fixes: no guessing across
             if _step_g(a, b) > MAX_STEP_G:
                 glitch = True
                 break
@@ -438,10 +444,14 @@ def launches(rows, imu=None, raw=None):
                 at = a[0] + (QUARTER_M - dist) / step * dt if step else b[0]
                 quarter = {"secs": round(at - t0, 2), "mph": round(b[3], 1)}
             dist += step
+            if peak >= 3.0 and b[0] - peak_at > STALL_SECS:
+                stalled = True              # eased off: later targets aren't one pull
             for target in TARGETS:
                 key = "0-%d" % target
-                if key not in times and a[3] < target <= b[3]:
+                if key not in times and a[3] < target <= b[3] and not stalled:
                     times[key] = round(_cross(a, b, target) - t0, 2)
+            if b[3] > peak + 0.2:
+                peak_at = b[0]
             peak = max(peak, b[3])
             if b[3] < peak - LIFT_MPH or b[0] - t0 > RUN_SECS:
                 break

@@ -325,3 +325,19 @@ def test_imu_log_found_when_its_name_is_a_little_later(tmp_path):
     same.write_text("x")
     assert trips.imu_path(str(gps)) == str(same)
     assert trips.imu_path(str(tmp_path / "drive-20261205-050000.csv")).endswith("050000-imu.csv")
+
+
+def test_launch_with_a_cruise_in_the_middle_is_no_0_60(tmp_path):
+    # 0-44 mph at 20 mph/s, 3 s at 44, then on to 65: a 0-30, but no 0-60.
+    t, mph, rows = 0.0, 0.0, []
+    for _ in range(20):
+        rows.append((t, 40.0, -74.0, 0.0, 0.0, t)); t += 0.1
+    while mph < 44:
+        mph = min(44.0, mph + 2.0); rows.append((t, 40.0, -74.0, mph, 0.0, t)); t += 0.1
+    for _ in range(30):
+        rows.append((t, 40.0, -74.0, 44.0, 0.0, t)); t += 0.1
+    while mph < 65:
+        mph = min(65.0, mph + 1.0); rows.append((t, 40.0, -74.0, mph, 0.0, t)); t += 0.1
+    runs = trips.launches(rows)
+    assert len(runs) == 1
+    assert "0-30" in runs[0]["times"] and "0-60" not in runs[0]["times"]
