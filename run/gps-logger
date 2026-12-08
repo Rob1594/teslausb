@@ -30,8 +30,10 @@ import glob
 import json
 import math
 import os
+import queue
 import subprocess
 import sys
+import threading
 import time
 
 # GPS_DEVICE: a path, "usb" (USB GPS only) or empty/"auto" (USB, then the
@@ -59,6 +61,10 @@ STANDSTILL_MPH = 0.5      # a launch starts from below this
 RUN_TARGETS = (30, 60, 100)
 RUN_MAX_SECS = 30.0       # give up on a run after this long
 RUN_LIFT_MPH = 3.0        # run ends if speed drops this far below its peak
+RUN_STALL_SECS = 1.0      # ...or stops climbing for this long (eased off)
+RUN_GAP_SECS = 0.5        # ...or the fixes stop this long (no guessing across)
+CREEP_MPH = 3.0           # creeping below this for more than CREEP_SECS
+CREEP_SECS = 1.0          # restarts the clock at the launch
 MAX_RUNS_KEPT = 50
 
 # epoch is the GPS fix time; rx is the Pi's clock when the fix arrived. The
@@ -243,8 +249,15 @@ class RunDetector(object):
     """Times launches from a standstill: 0-30, 0-60, 0-100 mph.
 
     The clock starts at the last fix below STANDSTILL_MPH before the car
-    moves (like most GPS timers, no one-foot rollout). Each target time is
-    interpolated between the two fixes that straddle it.
+    moves (like most GPS timers, no one-foot rollout). If the car creeps
+    along below CREEP_MPH for more than CREEP_SECS first (rolling up to the
+    line), the clock restarts at the last fix before the launch. Each target
+    time is interpolated between the two fixes that straddle it.
+
+    A run ends when the car eases off (speed stops climbing for
+    RUN_STALL_SECS or drops RUN_LIFT_MPH below its peak), so a 0-60 is only
+    reported for one continuous pull, and at a gap in the fixes, so no time
+    is guessed across missing data.
     """
 
     def __init__(self):
@@ -255,13 +268,16 @@ class RunDetector(object):
     def feed(self, epoch, mph):
         """Feed one fix. Returns a finished run dict, or None."""
         finished = None
+        if self.run is not None and epoch - self.prev[0] > RUN_GAP_SECS:
+            finished = self._finish()          # fixes went missing
         if self.run is not None:
             finished = self._update(epoch, mph)
             if self.run is not None and mph < STANDSTILL_MPH:
                 finished = self._finish()      # stopped again mid-run
         elif mph >= STANDSTILL_MPH and self.last_still is not None \
                 and epoch - self.last_still < 2.0:
-            self.run = {"start": self.last_still, "peak_mph": mph, "times": {}}
+            self.run = {"start": self.last_still, "peak_mph": mph, "peak_at": epoch,
+                        "times": {}}
             self.prev = (self.last_still, 0.0)
             finished = self._update(epoch, mph)
         if mph < STANDSTILL_MPH:
@@ -278,14 +294,19 @@ class RunDetector(object):
     def _update(self, epoch, mph):
         run = self.run
         prev_epoch, prev_mph = self.prev
+        if run["peak_mph"] < CREEP_MPH <= mph and prev_epoch - run["start"] > CREEP_SECS:
+            run["start"] = prev_epoch          # crept up to the line: launch is now
         for target in RUN_TARGETS:
             key = "0-%d" % target
             if key not in run["times"] and prev_mph < target <= mph and mph > prev_mph:
                 frac = (target - prev_mph) / (mph - prev_mph)
                 at = prev_epoch + frac * (epoch - prev_epoch)
                 run["times"][key] = round(at - run["start"], 2)
+        if mph > run["peak_mph"] + 0.2:
+            run["peak_at"] = epoch
         run["peak_mph"] = max(run["peak_mph"], mph)
-        lifted = mph < run["peak_mph"] - RUN_LIFT_MPH
+        lifted = mph < run["peak_mph"] - RUN_LIFT_MPH or \
+            (run["peak_mph"] >= CREEP_MPH and epoch - run["peak_at"] > RUN_STALL_SECS)
         too_long = epoch - run["start"] > RUN_MAX_SECS
         all_done = len(run["times"]) == len(RUN_TARGETS)
         if lifted or too_long or all_done:
@@ -314,12 +335,69 @@ def distance_m(lat1, lon1, lat2, lon2):
     return 2 * 6371008.8 * math.asin(min(1.0, math.sqrt(h)))
 
 
-class DriveLog(object):
-    def __init__(self, log_dir):
-        self.log_dir = log_dir
-        self.path = None
+class FileWork(object):
+    """The drive log's file writes. With background=True they run in order
+    on a thread of their own: while the car writes clips, the SD card can
+    stall writes for many seconds, and reading the GPS mustn't wait for that
+    (the serial buffer overflows and fixes are lost)."""
+
+    def __init__(self, background=False):
         self.handle = None
         self.writer = None
+        self.queue = None
+        if background:
+            self.queue = queue.Queue()
+            thread = threading.Thread(target=self._loop)
+            thread.daemon = True
+            thread.start()
+
+    def do(self, fn, *args):
+        if self.queue is None:
+            fn(*args)
+        else:
+            self.queue.put((fn, args))
+
+    def wait(self):
+        if self.queue is not None:
+            self.queue.join()
+
+    def _loop(self):
+        while True:
+            fn, args = self.queue.get()
+            try:
+                fn(*args)
+            except Exception as e:  # keep writing what comes next
+                log("writing the drive log failed: %s" % e)
+            finally:
+                self.queue.task_done()
+
+    def open(self, path):
+        self.handle = open(path, "w")
+        self.writer = csv.DictWriter(self.handle, fieldnames=CSV_FIELDS)
+        self.writer.writeheader()
+
+    def row(self, row):
+        if self.writer:
+            self.writer.writerow(row)
+
+    def flush(self):
+        if self.handle:
+            self.handle.flush()
+
+    def close(self, path, final, runs):
+        if self.handle:
+            self.handle.close()
+        self.handle = self.writer = None
+        if runs:
+            write_json(final[:-len(".csv")] + "-runs.json", runs)
+        os.rename(path, final)
+
+
+class DriveLog(object):
+    def __init__(self, log_dir, background=False):
+        self.log_dir = log_dir
+        self.io = FileWork(background)
+        self.path = None
         self.stopped_since = None
         self.runs = []
         self.pending = collections.deque()
@@ -327,7 +405,7 @@ class DriveLog(object):
 
     @property
     def active(self):
-        return self.handle is not None
+        return self.path is not None
 
     def _confirmed(self, mph):
         """Moving for real: fast enough, or far enough from where it began."""
@@ -389,7 +467,7 @@ class DriveLog(object):
         epoch = float(row["epoch"])
         if self.first is None:
             self.first = row
-        self.writer.writerow(row)
+        self.io.do(self.io.row, dict(row))
         if mph < DRIVE_IDLE_MPH:
             if self.stopped_since is None:
                 self.stopped_since = epoch
@@ -406,25 +484,20 @@ class DriveLog(object):
             os.makedirs(self.log_dir)
         name = time.strftime("drive-%Y%m%d-%H%M%S", time.gmtime(epoch))
         self.path = os.path.join(self.log_dir, name + ".csv.part")
-        self.handle = open(self.path, "w")
-        self.writer = csv.DictWriter(self.handle, fieldnames=CSV_FIELDS)
-        self.writer.writeheader()
+        self.io.do(self.io.open, self.path)
         self.stopped_since = None
         self.runs = []
 
     def flush(self):
-        if self.handle:
-            self.handle.flush()
+        if self.path:
+            self.io.do(self.io.flush)
 
     def close(self):
-        if not self.handle:
+        if not self.path:
             return
-        self.handle.close()
         final = self.path[:-len(".part")]
-        if self.runs:
-            write_json(final[:-len(".csv")] + "-runs.json", self.runs)
-        os.rename(self.path, final)
-        self.path = self.handle = self.writer = None
+        self.io.do(self.io.close, self.path, final, list(self.runs))
+        self.path = None
         self.stopped_since = None
         self.runs = []
         self.pending.clear()
@@ -601,7 +674,7 @@ def run():
 
 
 def log_from(port, rate_hz, device):
-    drive = DriveLog(LOG_DIR)
+    drive = DriveLog(LOG_DIR, background=True)
     runs = RunDetector()
     gga = {}
     clock_checked = False
@@ -662,7 +735,7 @@ def log_from(port, rate_hz, device):
                 if finished:
                     finished["start_rx"] = round(finished["start"] + median(offsets), 3)
                     drive.add_run(finished)
-                    record_run(finished, drive.path)
+                    drive.io.do(record_run, dict(finished), drive.path)
                     last_run = finished
                     log("run: %s (peak %.1f mph)" % (
                         ", ".join("%s %.2fs" % kv for kv in sorted(finished["times"].items())),
@@ -687,6 +760,7 @@ def log_from(port, rate_hz, device):
                 last_status = now
     finally:
         drive.close()
+        drive.io.wait()
 
 
 # ---------------------------------------------------------------- CLI

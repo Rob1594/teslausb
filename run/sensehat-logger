@@ -28,11 +28,14 @@ Python 3.5+.
 
 import collections
 import csv
+import io
 import json
 import math
 import os
+import queue
 import struct
 import sys
+import threading
 import time
 
 LOG_DIR = os.environ.get("SENSE_LOG_DIR", "/mutable/GPSLogs")
@@ -390,11 +393,87 @@ def joystick_keys(value, rotation=0):
 
 # ---------------------------------------------------------------- files
 
-def write_json(path, data):
+class Background(object):
+    """File writes in order on a thread of their own. While the car writes
+    clips, the SD card can stall writes for seconds; the sensor loop mustn't
+    wait for that, or it misses readings (the gaps of about a second every
+    minute in early logs)."""
+
+    def __init__(self):
+        self.queue = queue.Queue()
+        thread = threading.Thread(target=self._loop)
+        thread.daemon = True
+        thread.start()
+
+    def do(self, fn, *args):
+        self.queue.put((fn, args))
+
+    def wait(self):
+        self.queue.join()
+
+    def _loop(self):
+        while True:
+            fn, args = self.queue.get()
+            try:
+                fn(*args)
+            except Exception as e:  # keep writing what comes next
+                log("write failed: %s" % e)
+            finally:
+                self.queue.task_done()
+
+
+BACKGROUND = None   # set by Logger.run(); without it, writes happen right away
+
+
+def later(fn, *args):
+    if BACKGROUND is None:
+        fn(*args)
+    else:
+        BACKGROUND.do(fn, *args)
+
+
+def _write_text(path, text):
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
-        json.dump(data, f)
+        f.write(text)
     os.rename(tmp, path)
+
+
+def write_json(path, data):
+    later(_write_text, path, json.dumps(data))   # serialized now, written in order
+
+
+class DriveFile(object):
+    """The open -imu.csv; every operation goes through later()."""
+
+    def __init__(self):
+        self.handle = None
+
+    def open(self, path):
+        self.handle = open(path, "a")
+        if self.handle.tell() == 0:
+            w = csv.DictWriter(self.handle, fieldnames=IMU_FIELDS)
+            w.writeheader()
+
+    def append(self, text):
+        if self.handle:
+            self.handle.write(text)
+
+    def flush(self):
+        if self.handle:
+            self.handle.flush()
+
+    def close(self, path, final):
+        if self.handle:
+            self.handle.close()
+        self.handle = None
+        os.rename(path, final)
+
+
+def csv_line(row):
+    buf = io.StringIO()
+    csv.DictWriter(buf, fieldnames=IMU_FIELDS).writerow(row)
+    return buf.getvalue()
 
 
 def read_json(path, default):
@@ -508,6 +587,7 @@ def cpu_temp():
 class Logger(object):
     def __init__(self, hat):
         self.hat = hat
+        self.file = DriveFile()
         self.orient = Orientation(read_json(CALIB_FILE, None))
         self.still = StillDetector()
         self.avg = []
@@ -601,14 +681,14 @@ class Logger(object):
         self.drive_peaks.feed(lon, lat)
         if lon is not None:
             self.session_gg.append((round(lon, 2), round(lat, 2)))
-        self.drive["writer"].writerow({
+        later(self.file.append, csv_line({
             "epoch": "%.3f" % now,
             "ax": "%.4f" % a[0], "ay": "%.4f" % a[1], "az": "%.4f" % a[2],
             "gx": "%.2f" % g[0], "gy": "%.2f" % g[1], "gz": "%.2f" % g[2],
             "lon_g": "" if lon is None else "%.3f" % lon,
             "lat_g": "" if lat is None else "%.3f" % lat,
             "vert_g": "" if vert is None else "%.3f" % vert,
-            "mark": mark})
+            "mark": mark}))
 
     def learn_forward(self, a, g, now):
         if self.orient.up is None or abs(self.yaw_dps(g)) > FORWARD_LEARN_YAW_DPS:
@@ -715,10 +795,7 @@ class Logger(object):
         path = self.drive["path"]
         if path == want or os.path.exists(want) or os.path.exists(want[:-len(".part")]):
             return
-        try:
-            os.rename(path, want)     # the open handle keeps writing to it
-        except OSError:
-            return
+        later(os.rename, path, want)  # the open handle keeps writing to it
         self.drive["path"] = want
         log("drive renamed to match the GPS log: %s" % os.path.basename(want))
 
@@ -730,11 +807,8 @@ class Logger(object):
         else:
             base = time.strftime("drive-%Y%m%d-%H%M%S", time.gmtime(now))
         path = os.path.join(LOG_DIR, base + "-imu.csv.part")
-        handle = open(path, "a")
-        writer = csv.DictWriter(handle, fieldnames=IMU_FIELDS)
-        if handle.tell() == 0:
-            writer.writeheader()
-        self.drive = {"path": path, "handle": handle, "writer": writer, "start": now}
+        later(self.file.open, path)
+        self.drive = {"path": path, "start": now}
         self.drive_peaks = Peaks()
         self.session_gg.clear()
         # include the lead-up (the launch happens before we know it's a drive),
@@ -750,9 +824,8 @@ class Logger(object):
 
     def close_drive(self, now):
         d, self.drive = self.drive, None
-        d["handle"].close()
         final = d["path"][:-len(".part")]
-        os.rename(d["path"], final)
+        later(self.file.close, d["path"], final)
         pts = list(self.session_gg)
         step = max(1, len(pts) // GG_POINTS_KEPT)
         summary = {"file": os.path.basename(final), "start": d["start"], "end": now,
@@ -914,6 +987,9 @@ class Logger(object):
     # ---- main loop
 
     def run(self):
+        global BACKGROUND
+        if BACKGROUND is None:
+            BACKGROUND = Background()
         self.hat.init_imu()
         self.hat.init_env()
         self.has_mag = self.hat.init_mag()
@@ -958,7 +1034,7 @@ class Logger(object):
                     t_live = now
                 if now - t_status >= 1.0:
                     if self.drive:
-                        self.drive["handle"].flush()
+                        later(self.file.flush)
                     self.write_status(now)
                     t_status = now
                 if now - t_env >= 10.0:
@@ -971,6 +1047,8 @@ class Logger(object):
             if self.drive:
                 self.close_drive(time.time())
             self.save_calibration()
+            if BACKGROUND is not None:
+                BACKGROUND.wait()
             try:
                 self.hat.show(blank())
             except (IOError, OSError):

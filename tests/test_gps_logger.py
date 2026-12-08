@@ -4,6 +4,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import time
 
 import pytest
 
@@ -131,6 +132,39 @@ def test_two_launches_after_stopping(gl):
     assert runs[1]["times"]["0-60"] < runs[0]["times"]["0-60"]
 
 
+def test_easing_off_mid_run_ends_it(gl):
+    # Launch to 44 mph, cruise 3 s, then speed up again to 61: not a 0-60.
+    samples = launch(top=44.0)[:-15]
+    t = samples[-1][0]
+    samples += [(t + 0.1 * i, 44.0) for i in range(1, 30)]
+    t = samples[-1][0]
+    samples += [(t + 0.1 * i, min(61.0, 44.0 + i * 0.8)) for i in range(1, 40)]
+    runs = feed_all(gl.RunDetector(), samples)
+    assert len(runs) == 1
+    assert "0-30" in runs[0]["times"] and "0-60" not in runs[0]["times"]
+
+
+def test_no_time_across_missing_fixes(gl):
+    samples = [s for s in launch(accel_mph_per_s=15.0) if not (1004.0 < s[0] < 1012.0)]
+    runs = feed_all(gl.RunDetector(), samples)
+    assert len(runs) == 1
+    assert "0-30" in runs[0]["times"] and "0-60" not in runs[0]["times"]
+
+
+def test_creeping_up_to_the_line_restarts_the_clock(gl):
+    samples = [(1000 + i * 0.1, 0.1) for i in range(20)]               # stopped
+    samples += [(1002 + i * 0.1, 0.6 + i * 0.05) for i in range(20)]   # creep 2 s
+    t, mph = samples[-1]
+    while mph < 65:
+        t += 0.1
+        mph += 2.0                                                      # 20 mph/s
+        samples.append((t, mph))
+    runs = feed_all(gl.RunDetector(), samples)
+    assert len(runs) == 1
+    # timed from the last creeping fix (1.55 mph), not from the first movement
+    assert runs[0]["times"]["0-60"] == pytest.approx((60 - 1.55) / 20.0, abs=0.12)
+
+
 def row(gl, epoch, mph, lat=40.0, lon=-74.0):
     return {"time_utc": gl.iso_utc(epoch), "epoch": "%.2f" % epoch, "lat": lat,
             "lon": lon, "mph": mph, "course": 0.0, "alt_m": "", "sats": "",
@@ -161,6 +195,30 @@ def test_drive_log_opens_on_movement_and_closes_after_stop(gl):
     assert [r["mph"] for r in rows[:3]] == ["1.0", "6.0", "12.0"] and len(rows) > 300
     runs = json.load(open(os.path.join(log_dir, csv_name[:-4] + "-runs.json")))
     assert runs[0]["times"]["0-60"] == 4.1
+
+
+def test_drive_log_writes_in_the_background_without_waiting(gl, monkeypatch):
+    log_dir = str(gl._tmp / "GPSLogs")
+    drive = gl.DriveLog(log_dir, background=True)
+    gate = __import__("threading").Event()
+    real_row = drive.io.row
+
+    def slow_row(r):            # the SD card stalls...
+        gate.wait(5)
+        real_row(r)
+    monkeypatch.setattr(drive.io, "row", slow_row)
+    start = 1796000000.0
+    t0 = time.time()
+    for i, mph in enumerate([1.0, 6.0, 12.0] + [30.0] * 50 + [0.0] * 400):
+        drive.feed(row(gl, start + i, mph))     # ...but feeding doesn't wait
+    assert time.time() - t0 < 1.0
+    assert not drive.active
+    gate.set()
+    drive.io.wait()
+    files = sorted(os.listdir(log_dir))
+    assert len(files) == 1 and files[0].endswith(".csv")
+    with open(os.path.join(log_dir, files[0])) as f:
+        assert len(list(csv.DictReader(f))) > 300      # through the stop that ended it
 
 
 def test_leftover_part_files_are_finished(gl):

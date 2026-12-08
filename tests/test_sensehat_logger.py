@@ -232,6 +232,21 @@ def test_logger_learns_logs_and_summarises_a_drive_without_gps(sh):
     assert rows and rows[0]["lon_g"] != ""
 
 
+def test_logger_writes_in_the_background(sh):
+    sh.BACKGROUND = sh.Background()
+    try:
+        logger = sh.Logger(FakeHat())
+        drive_sequence(sh, logger, 1796000000.0)
+        sh.BACKGROUND.wait()
+    finally:
+        sh.BACKGROUND = None
+    files = sorted(os.listdir(str(sh._tmp / "GPSLogs")))
+    assert len(files) == 1 and files[0].endswith("-imu.csv")
+    with open(str(sh._tmp / "GPSLogs" / files[0])) as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) > 1000 and rows[0]["epoch"]
+
+
 def test_logger_follows_gps_drive_name(sh):
     logger = sh.Logger(FakeHat())
     import time as _t
@@ -253,7 +268,6 @@ def test_drive_started_without_gps_takes_the_gps_name_later(sh):
                   "mph": 30.0, "drive": None}
     logger.update_drive(now)                 # no GPS file yet: its own name
     first = logger.drive["path"]
-    logger.drive["handle"].write("x\n")
     logger.gps["drive"] = "drive-20261205-023827.csv.part"
     logger.update_drive(now + 1)
     assert os.path.basename(logger.drive["path"]) == "drive-20261205-023827-imu.csv.part"
