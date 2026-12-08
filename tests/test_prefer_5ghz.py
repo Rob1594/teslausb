@@ -57,6 +57,8 @@ def test_moves_to_the_strongest_saved_5ghz_network(tmp_path):
     out, calls, state = run(tmp_path)
     assert "moving Wi-Fi to 5 GHz: Home-5G (-66 dBm" in out and "on 5 GHz now" in out
     assert "select_network 0" in calls and "enable_network all" in calls
+    pin = calls.index("set_network 0 bssid aa:aa:aa:aa:aa:02")
+    assert pin < calls.index("select_network 0") < calls.index("set_network 0 bssid any")
     assert state == "new"
 
 

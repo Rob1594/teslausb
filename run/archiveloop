@@ -977,16 +977,16 @@ function prefer_5ghz () {
   fi
   "${wpa[@]}" scan > /dev/null 2>&1 || return 0
   sleep 8
-  local saved best_id="" best_sig=-999 best_ssid="" f sig ssid id
+  local saved best_id="" best_sig=-999 best_ssid="" best_bssid="" bssid f sig ssid id
   saved=$("${wpa[@]}" list_networks 2> /dev/null | tail -n +2)
-  while IFS=$'\t' read -r _ f sig _ ssid
+  while IFS=$'\t' read -r bssid f sig _ ssid
   do
     [[ "$f" =~ ^[0-9]+$ ]] && [ "$f" -ge 4900 ] || continue
     [[ "$sig" =~ ^-?[0-9]+$ ]] && [ "$sig" -ge "${WIFI_5GHZ_MIN_SIGNAL:--75}" ] || continue
     id=$(awk -F '\t' -v s="$ssid" '$2 == s { print $1; exit }' <<< "$saved")
     if [ -n "$id" ] && [ "$sig" -gt "$best_sig" ]
     then
-      best_id=$id best_sig=$sig best_ssid=$ssid
+      best_id=$id best_sig=$sig best_ssid=$ssid best_bssid=$bssid
     fi
   done < <("${wpa[@]}" scan_results 2> /dev/null | tail -n +2)
   if [ -z "$best_id" ]
@@ -996,7 +996,15 @@ function prefer_5ghz () {
   local was
   was=$("${wpa[@]}" status 2> /dev/null | sed -n 's/^id=//p')
   log "moving Wi-Fi to 5 GHz: $best_ssid ($best_sig dBm, was $((freq / 1000)).$((freq % 1000 / 100)) GHz)"
-  "${wpa[@]}" select_network "$best_id" > /dev/null 2>&1 || return 0
+  # Pin the 5 GHz access point: a network that's on both bands under one
+  # name would otherwise be joined on whichever band is louder (2.4 GHz).
+  "${wpa[@]}" set_network "$best_id" bssid "$best_bssid" > /dev/null 2>&1 || true
+  if ! "${wpa[@]}" select_network "$best_id" > /dev/null 2>&1
+  then
+    "${wpa[@]}" set_network "$best_id" bssid any > /dev/null 2>&1 || true
+    "${wpa[@]}" enable_network all > /dev/null 2>&1 || true
+    return 0
+  fi
   local ok=false i
   for i in $(seq 1 20)
   do
@@ -1009,11 +1017,17 @@ function prefer_5ghz () {
       break
     fi
   done
-  # every network enabled again, as fallbacks for the next time
+  # unpinned (staying on this access point for now) and every network
+  # enabled again, as fallbacks for the next time
+  "${wpa[@]}" set_network "$best_id" bssid any > /dev/null 2>&1 || true
   "${wpa[@]}" enable_network all > /dev/null 2>&1 || true
-  if [ "$ok" = true ]
+  freq=$("${wpa[@]}" status 2> /dev/null | sed -n 's/^freq=//p')
+  if [ "$ok" = true ] && [ "${freq:-0}" -ge 4900 ]
   then
     log "on 5 GHz now"
+  elif [ "$ok" = true ]
+  then
+    log "reconnected, but on ${freq:-?} MHz"
   else
     log "archive not reachable on 5 GHz, going back"
     if [ -n "$was" ]
