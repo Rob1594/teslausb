@@ -975,20 +975,27 @@ function prefer_5ghz () {
   then
     return 0
   fi
-  "${wpa[@]}" scan > /dev/null 2>&1 || return 0
-  sleep 8
-  local saved best_id="" best_sig=-999 best_ssid="" best_bssid="" bssid f sig ssid id
+  local saved best_id="" best_sig=-999 best_ssid="" best_bssid="" bssid f sig ssid id try
   saved=$("${wpa[@]}" list_networks 2> /dev/null | tail -n +2)
-  while IFS=$'\t' read -r bssid f sig _ ssid
+  # One scan often comes back with only part of what's in range (the 5 GHz
+  # channels are scanned last), so scan up to three times.
+  for try in 1 2 3
   do
-    [[ "$f" =~ ^[0-9]+$ ]] && [ "$f" -ge 4900 ] || continue
-    [[ "$sig" =~ ^-?[0-9]+$ ]] && [ "$sig" -ge "${WIFI_5GHZ_MIN_SIGNAL:--75}" ] || continue
-    id=$(awk -F '\t' -v s="$ssid" '$2 == s { print $1; exit }' <<< "$saved")
-    if [ -n "$id" ] && [ "$sig" -gt "$best_sig" ]
-    then
-      best_id=$id best_sig=$sig best_ssid=$ssid best_bssid=$bssid
-    fi
-  done < <("${wpa[@]}" scan_results 2> /dev/null | tail -n +2)
+    "${wpa[@]}" scan > /dev/null 2>&1 || return 0
+    sleep 8
+    while IFS=$'\t' read -r bssid f sig _ ssid
+    do
+      [[ "$f" =~ ^[0-9]+$ ]] && [ "$f" -ge 4900 ] || continue
+      [[ "$sig" =~ ^-?[0-9]+$ ]] && [ "$sig" -ge "${WIFI_5GHZ_MIN_SIGNAL:--75}" ] || continue
+      id=$(awk -F '\t' -v s="$ssid" '$2 == s { print $1; exit }' <<< "$saved")
+      if [ -n "$id" ] && [ "$sig" -gt "$best_sig" ]
+      then
+        best_id=$id best_sig=$sig best_ssid=$ssid best_bssid=$bssid
+      fi
+    done < <("${wpa[@]}" scan_results 2> /dev/null | tail -n +2)
+    [ -z "$best_id" ] || break
+    [ "$try" -lt 3 ] || log "no saved 5 GHz network in range (or weaker than ${WIFI_5GHZ_MIN_SIGNAL:--75} dBm), staying on $((freq / 1000)).$((freq % 1000 / 100)) GHz"
+  done
   if [ -z "$best_id" ]
   then
     return 0

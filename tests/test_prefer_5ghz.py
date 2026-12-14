@@ -16,13 +16,18 @@ SAVED = ("network id / ssid / bssid / flags\n"
          "0\tHome-5G\tany\t\n1\tHome-2G\tany\t[CURRENT]\n2\tOther-5G\tany\t\n")
 
 
-def run(tmp_path, freq="2462", reachable_after_switch=True):
+PARTIAL = ("bssid / frequency / signal level / flags / ssid\n"
+           "aa:aa:aa:aa:aa:01\t2462\t-80\t[WPA2-PSK-CCMP][ESS]\tHome-2G\n")
+
+
+def run(tmp_path, freq="2462", reachable_after_switch=True, partial_scans=0, scan=None):
     func = re.search(r"(function prefer_5ghz \(\) \{.*?\n\})\n", open(LOOP).read(), re.S).group(1)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     state = tmp_path / "state"
     state.write_text("old")
     (tmp_path / "calls").write_text("")
+    (tmp_path / "scans").write_text("")
     wpa = bin_dir / "wpa_cli"
     wpa.write_text("""#!/bin/bash
 shift 2
@@ -30,11 +35,14 @@ echo "$*" >> %(t)s/calls
 case "$1" in
   status) if [ "$(cat %(t)s/state)" = old ]; then printf 'id=1\\nfreq=%(freq)s\\nwpa_state=COMPLETED\\n';
           else printf 'id=0\\nfreq=5200\\nwpa_state=COMPLETED\\n'; fi ;;
-  scan_results) printf '%(scan)s' ;;
+  scan) echo x >> %(t)s/scans ;;
+  scan_results) if [ "$(wc -l < %(t)s/scans)" -le %(partial)d ]; then printf '%(part)s'; else printf '%(scan)s'; fi ;;
   list_networks) printf '%(saved)s' ;;
   select_network) [ "$2" = 0 ] && echo new > %(t)s/state || echo old > %(t)s/state ;;
 esac
-""" % {"t": tmp_path, "freq": freq, "scan": SCAN.replace("\t", "\\t").replace("\n", "\\n"),
+""" % {"t": tmp_path, "freq": freq, "partial": partial_scans,
+       "part": PARTIAL.replace("\t", "\\t").replace("\n", "\\n"),
+       "scan": (scan or SCAN).replace("\t", "\\t").replace("\n", "\\n"),
        "saved": SAVED.replace("\t", "\\t").replace("\n", "\\n")})
     (bin_dir / "ip").write_text("#!/bin/bash\necho 'inet 192.0.2.9/24'\n")
     (bin_dir / "sleep").write_text("#!/bin/bash\n")
@@ -72,3 +80,15 @@ def test_goes_back_if_the_archive_is_not_reachable(tmp_path):
 def test_leaves_5ghz_alone(tmp_path):
     out, calls, state = run(tmp_path, freq="5200")
     assert out == "" and calls == ["status"]
+
+
+def test_rescans_when_a_scan_misses_the_5ghz_networks(tmp_path):
+    out, calls, state = run(tmp_path, partial_scans=2)
+    assert calls.count("scan") == 3
+    assert "moving Wi-Fi to 5 GHz: Home-5G (-66 dBm" in out and state == "new"
+
+
+def test_gives_up_after_three_scans(tmp_path):
+    out, calls, state = run(tmp_path, partial_scans=9)
+    assert calls.count("scan") == 3 and "select_network 0" not in calls
+    assert "no saved 5 GHz network in range" in out and state == "old"
