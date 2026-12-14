@@ -265,7 +265,12 @@ function wait_for_archive_to_be_unreachable () {
   set_archive_state home_idle
   while true
     do
-      if ! retry archive_is_reachable
+      if wifi_switching
+      then
+        sleep 1
+        continue
+      fi
+      if ! retry archive_is_reachable && ! wifi_switching
       then
         log "Archive is unreachable."
         break
@@ -963,7 +968,8 @@ function wifi_power_save () {
 # archiving, move to the strongest saved 5 GHz network if it's good enough
 # (WIFI_5GHZ_MIN_SIGNAL, -75 dBm), and go back if the archive isn't
 # reachable from there. WIFI_PREFER_5GHZ=false turns this off.
-function prefer_5ghz () {
+function prefer_5ghz_now () {
+  local tries=${1:-3} quiet=${2:-}
   if [ "${WIFI_PREFER_5GHZ:-true}" != "true" ] || ! command -v wpa_cli > /dev/null
   then
     return 0
@@ -979,7 +985,7 @@ function prefer_5ghz () {
   saved=$("${wpa[@]}" list_networks 2> /dev/null | tail -n +2)
   # One scan often comes back with only part of what's in range (the 5 GHz
   # channels are scanned last), so scan up to three times.
-  for try in 1 2 3
+  for try in $(seq 1 "$tries")
   do
     "${wpa[@]}" scan > /dev/null 2>&1 || return 0
     sleep 8
@@ -994,7 +1000,7 @@ function prefer_5ghz () {
       fi
     done < <("${wpa[@]}" scan_results 2> /dev/null | tail -n +2)
     [ -z "$best_id" ] || break
-    [ "$try" -lt 3 ] || log "no saved 5 GHz network in range (or weaker than ${WIFI_5GHZ_MIN_SIGNAL:--75} dBm), staying on $((freq / 1000)).$((freq % 1000 / 100)) GHz"
+    [ "$try" -lt "$tries" ] || [ -n "$quiet" ] || log "no saved 5 GHz network in range (or weaker than ${WIFI_5GHZ_MIN_SIGNAL:--75} dBm), staying on $((freq / 1000)).$((freq % 1000 / 100)) GHz"
   done
   if [ -z "$best_id" ]
   then
@@ -1048,6 +1054,45 @@ function prefer_5ghz () {
   fi
 }
 
+# While a scan or a switch is under way the archive drops out for a few
+# seconds; archive-clips.sh and wait_for_archive_to_be_unreachable don't
+# count that as the car leaving. The flag is ignored after two minutes in
+# case something died holding it.
+WIFI_SWITCH_FLAG=${WIFI_SWITCH_FLAG:-/tmp/wifi_switching}
+function wifi_switching () {
+  [ -n "$(find "$WIFI_SWITCH_FLAG" -newermt '-120 seconds' 2> /dev/null)" ]
+}
+
+# prefer_5ghz [tries] [quiet]: one at a time (arrival and the watcher can
+# overlap), with the flag above held throughout.
+function prefer_5ghz () {
+  local lock="${WIFI_SWITCH_FLAG}.lock"
+  (
+    flock -n 9 || exit 0
+    touch "$WIFI_SWITCH_FLAG"
+    prefer_5ghz_now "$@" || true
+    rm -f "$WIFI_SWITCH_FLAG"
+  ) 9> "$lock"
+}
+
+# Look for 5 GHz again every WIFI_5GHZ_CHECK_SECS (5 min) while at home on
+# 2.4 GHz, e.g. after a single scan on arrival missed it or the Pi fell back
+# to 2.4 GHz later. One scan per check; nothing happens on 5 GHz or away.
+function wifi5watcher () {
+  echo -n wifi5watcher > /proc/self/comm
+  local freq
+  while sleep "${WIFI_5GHZ_CHECK_SECS:-300}"
+  do
+    [ "${WIFI_PREFER_5GHZ:-true}" = "true" ] || continue
+    grep -qs '"state": *"away"' /tmp/archive_status.json && continue
+    [ -e /tmp/archive_status.json ] || continue
+    freq=$(wpa_cli -i wlan0 status 2> /dev/null | sed -n 's/^freq=//p')
+    [ -n "$freq" ] && [ "$freq" -lt 4900 ] || continue
+    archive_is_reachable || continue
+    prefer_5ghz 1 quiet
+  done
+}
+
 function set_sys_param() {
   local -r parampath="$1"
   local -r var="$2"
@@ -1083,6 +1128,7 @@ then
 fi
 logrotator &
 wifichecker &
+wifi5watcher &
 
 fix_errors_in_images
 # always remove files that fsck recoverd

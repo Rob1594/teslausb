@@ -5,7 +5,9 @@ function connectionmonitor {
   do
     for _ in {1..5}
     do
-      if timeout 6 /root/bin/archive-is-reachable.sh "$ARCHIVE_SERVER"
+      # archiveloop is checking for, or moving to, a 5 GHz network
+      if [ -n "$(find /tmp/wifi_switching -newermt '-120 seconds' 2> /dev/null)" ] ||
+         timeout 6 /root/bin/archive-is-reachable.sh "$ARCHIVE_SERVER"
       then
         sleep 5
         continue 2

@@ -20,8 +20,10 @@ PARTIAL = ("bssid / frequency / signal level / flags / ssid\n"
            "aa:aa:aa:aa:aa:01\t2462\t-80\t[WPA2-PSK-CCMP][ESS]\tHome-2G\n")
 
 
-def run(tmp_path, freq="2462", reachable_after_switch=True, partial_scans=0, scan=None):
-    func = re.search(r"(function prefer_5ghz \(\) \{.*?\n\})\n", open(LOOP).read(), re.S).group(1)
+def run(tmp_path, freq="2462", reachable_after_switch=True, partial_scans=0, scan=None, locked=False, args=""):
+    src = open(LOOP).read()
+    func = "\n".join(re.search(r"(function %s \(\) \{.*?\n\})\n" % name, src, re.S).group(1)
+                     for name in ("prefer_5ghz_now", "wifi_switching", "prefer_5ghz"))
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     state = tmp_path / "state"
@@ -52,10 +54,14 @@ esac
     script = """
 set -eu
 log () { echo "LOG: $*"; }
-archive_is_reachable () { [ "$(cat %s/state)" = old ] || [ %s = yes ]; }
+WIFI_SWITCH_FLAG=%s/switching
+archive_is_reachable () { [ -e "$WIFI_SWITCH_FLAG" ] && echo flag >> %s/calls; [ "$(cat %s/state)" = old ] || [ %s = yes ]; }
 %s
-prefer_5ghz
-""" % (tmp_path, "yes" if reachable_after_switch else "no", func)
+%s
+prefer_5ghz %s
+[ ! -e "$WIFI_SWITCH_FLAG" ] || echo "FLAG LEFT"
+""" % (tmp_path, tmp_path, tmp_path, "yes" if reachable_after_switch else "no", func,
+       "exec 9> $WIFI_SWITCH_FLAG.lock; flock 9" if locked else "", args)
     env = dict(os.environ, PATH="%s:%s" % (bin_dir, os.environ["PATH"]))
     out = subprocess.check_output(["bash", "-c", script], env=env).decode()
     return out, (tmp_path / "calls").read_text().splitlines(), state.read_text().strip()
@@ -92,3 +98,18 @@ def test_gives_up_after_three_scans(tmp_path):
     out, calls, state = run(tmp_path, partial_scans=9)
     assert calls.count("scan") == 3 and "select_network 0" not in calls
     assert "no saved 5 GHz network in range" in out and state == "old"
+
+
+def test_flags_the_switch_so_archiving_rides_it_out(tmp_path):
+    out, calls, state = run(tmp_path)
+    assert "flag" in calls and "FLAG LEFT" not in out and state == "new"
+
+
+def test_one_at_a_time(tmp_path):
+    out, calls, state = run(tmp_path, locked=True)
+    assert calls == [] and state == "old"
+
+
+def test_watcher_check_scans_once_and_stays_quiet(tmp_path):
+    out, calls, state = run(tmp_path, partial_scans=9, args="1 quiet")
+    assert calls.count("scan") == 1 and out == "" and state == "old"
